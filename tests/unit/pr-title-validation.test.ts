@@ -47,8 +47,8 @@ describe("pull request title validation", () => {
   });
 
   it("runs a focused trusted-base check for every relevant title event", () => {
-    expect(workflow).toContain("  pull_request_target:");
-    expect(workflow).not.toContain("\n  pull_request:\n");
+    expect(workflow).toContain("\n  pull_request:\n");
+    expect(workflow).not.toContain("  pull_request_target:");
     expect(workflow).toContain("types: [opened, edited, reopened, synchronize]");
     expect(workflow).toContain("permissions:\n  contents: read");
     expect(workflow).toContain(`ref: \${{ github.event.pull_request.base.sha }}`);
