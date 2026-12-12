@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
-import { posix } from "node:path";
+import { posix, resolve } from "node:path";
 import { runtime } from "./runtime.ts";
 import { SwitchCommandError, SwitchCommandErrorCode } from "../types/switch.ts";
 import { normalizeSpawnEnvironment, stripDirectiveEnvironment } from "./shell-directives.ts";
@@ -13,6 +13,7 @@ type SwitchLaunchMode =
   | "sesh"
   | "tmux"
   | "herdr"
+  | "rex"
   | "cmux"
   | "kitty"
   | "vscode"
@@ -26,6 +27,7 @@ export type LaunchFamily =
   | "sesh"
   | "tmux"
   | "herdr"
+  | "rex"
   | "cmux"
   | "kitty"
   | "ide"
@@ -55,6 +57,7 @@ export interface LaunchPreflight extends LaunchPlan {
   autoIde?: { available: boolean; ide: SupportedIde };
   ideTarget?: { ide: SupportedIde; target: IdeLauncherTarget };
   macTarget?: MacTargetEvidence;
+  rexBlock?: string;
   seshAvailable?: true;
 }
 
@@ -284,6 +287,32 @@ export async function launchSwitchTarget(
     });
   }
 
+  if (preflight?.launcher === "rex") {
+    const block = preflight.rexBlock;
+    if (!block) {
+      throwRexUnsupported("Run --tab from a live Rex pane.");
+    }
+    const cwd = resolve(candidate.worktreePath);
+    const command = [
+      "rex",
+      "--autostart=false",
+      "window",
+      "new",
+      "-s",
+      block,
+      "--cwd",
+      cwd,
+      "--json",
+    ];
+    const result = await runProcess(command, { cwd, env: childEnv });
+    const windowId = parseRexResponse(result.stdout)?.window_id;
+    if (result.exitCode !== 0 || typeof windowId !== "string" || !windowId.trim()) {
+      const detail = result.stderr.trim() || "Rex did not confirm a window_id.";
+      throwLaunchFailure(cwd, command, `${detail} Check Rex tabs before retrying.`);
+    }
+    return { command, disposition, mode: "rex" };
+  }
+
   const terminalAppResult = await launchWithDetectedTerminalApp(candidate, {
     env: childEnv,
     platform,
@@ -326,6 +355,9 @@ export function resolveLaunchPlan(
       (launcher === "iterm2" && platform !== "darwin")
     ) {
       supported = false;
+    } else if (launcher === "rex" && !rexBlockId(env)) {
+      supported = false;
+      reason = "Rex tabs require a full REX_BLOCK ID. Run --tab from a live Rex pane.";
     } else if (launcher === "wezterm" && !nonEmpty(env.WEZTERM_PANE)) {
       supported = false;
       reason = "WezTerm requires a non-empty WEZTERM_PANE to target the current GUI window.";
@@ -363,14 +395,7 @@ export function resolveLaunchPlanForOptions(
       // integrated IDE deliberately continues to the containing terminal.
       return null;
     }
-    if (managed) launcher = managed;
-    else {
-      const terminal = detectTerminalApp(env);
-      if (terminal) launcher = terminal === "kitty" ? "kitty-unmanaged" : terminal;
-      else if (platform === "win32" && nonEmpty(env.WT_SESSION)) launcher = "windows-terminal";
-      else if (platform === "win32" && isMsysBashSession(env)) launcher = "git-bash";
-      else launcher = "fallback";
-    }
+    launcher = managed ?? terminalLaunchFamily(options.disposition, env, platform);
   }
   return resolveLaunchPlan(launcher, options.disposition, env, platform);
 }
@@ -479,8 +504,13 @@ export async function preflightLaunchSwitchTarget(
       macTarget,
     };
   }
+  const rexBlock =
+    plan?.launcher === "rex"
+      ? await preflightRex(stripDirectiveEnvironment(deps.env), deps.platform, runProcess)
+      : undefined;
   return plan
     ? {
+        ...(rexBlock ? { rexBlock } : {}),
         ...plan,
         ...(seshAvailable ? { seshAvailable: true as const } : {}),
         ...(managed === "vscode" || managed === "cursor" || managed === "kiro"
@@ -502,23 +532,93 @@ function resolveLaunchPlanAfterAutoIde(
   if (managed && managed !== "vscode" && managed !== "cursor" && managed !== "kiro") {
     return resolveLaunchPlan(managed, options.disposition, env, platform);
   }
-  if (isKittySession(env)) return resolveLaunchPlan("kitty", options.disposition, env, platform);
+  return resolveLaunchPlan(
+    terminalLaunchFamily(options.disposition, env, platform),
+    options.disposition,
+    env,
+    platform,
+  );
+}
+
+function terminalLaunchFamily(
+  disposition: LaunchDisposition,
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform,
+): LaunchFamily {
+  if (isKittySession(env)) {
+    return "kitty";
+  }
+  if (disposition === "tab" && env.TERM_PROGRAM === "rex") {
+    return "rex";
+  }
   const terminal = detectTerminalApp(env);
   if (terminal) {
-    return resolveLaunchPlan(
-      terminal === "kitty" ? "kitty-unmanaged" : terminal,
-      options.disposition,
-      env,
-      platform,
+    return terminal === "kitty" ? "kitty-unmanaged" : terminal;
+  }
+  if (platform === "win32" && nonEmpty(env.WT_SESSION)) {
+    return "windows-terminal";
+  }
+  if (platform === "win32" && isMsysBashSession(env)) {
+    return "git-bash";
+  }
+  return "fallback";
+}
+
+function rexBlockId(env: Record<string, string | undefined>): string | null {
+  const id = env.REX_BLOCK;
+  return id && /^block:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) ? id : null;
+}
+
+function throwRexUnsupported(message: string): never {
+  throw new SwitchCommandError(message, SwitchCommandErrorCode.TAB_DISPOSITION_UNSUPPORTED, {
+    disposition: "tab",
+    launcher: "rex",
+  });
+}
+
+function parseRexResponse(stdout: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(stdout);
+    return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function preflightRex(
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform,
+  runProcess: SwitchProcessRunner,
+): Promise<string> {
+  const block = rexBlockId(env);
+  if (!block) {
+    throwRexUnsupported("Run --tab from a live Rex pane with a full REX_BLOCK ID.");
+  }
+  if (!(await isCommandAvailable("rex", { env, platform, runProcess }))) {
+    throwRexUnsupported("Rex CLI missing from PATH. Run `command -v rex` inside a Rex pane.");
+  }
+  const result = await runProcess(
+    ["rex", "--autostart=false", "session", "inspect", block, "--json"],
+    { cwd: process.cwd(), env },
+  );
+  // Rex also accepts labels and ID suffixes. Verify the exact pane, even when unfocused.
+  const windows = parseRexResponse(result.stdout)?.windows;
+  const found =
+    Array.isArray(windows) &&
+    windows.some(
+      (window) =>
+        Array.isArray(window?.layers) &&
+        window.layers.some(
+          (layer: { blocks?: unknown }) =>
+            Array.isArray(layer?.blocks) && layer.blocks.some((pane) => pane?.block_id === block),
+        ),
+    );
+  if (result.exitCode !== 0 || !found) {
+    throwRexUnsupported(
+      'Cannot verify REX_BLOCK in Rex. Check `rex --autostart=false session inspect "$REX_BLOCK" --json` in the invoking pane.',
     );
   }
-  const family: LaunchFamily =
-    platform === "win32" && nonEmpty(env.WT_SESSION)
-      ? "windows-terminal"
-      : platform === "win32" && isMsysBashSession(env)
-        ? "git-bash"
-        : "fallback";
-  return resolveLaunchPlan(family, options.disposition, env, platform);
+  return block;
 }
 
 function ensureLaunchSupported(

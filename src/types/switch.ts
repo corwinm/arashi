@@ -37,6 +37,7 @@ export type SwitchLaunchMode =
   | "sesh"
   | "tmux"
   | "herdr"
+  | "rex"
   | "cmux"
   | "kitty"
   | "vscode"

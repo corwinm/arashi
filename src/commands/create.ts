@@ -1335,6 +1335,7 @@ Precedence: --tmux/--sesh/--herdr, --tab/--launch, --no-launch, matching configu
 Any enabled launch implies post-create switch handling.
 By default, launch opens a new OS window or managed independent-session equivalent.
 --tab requests a true tab or equivalent; unsupported mappings fail without opening a window.
+In Rex, --tab opens a focused tab in the invoking pane’s session (requires rex on PATH).
 `,
     )
     .action(async (branchName: string, parsedOptions: CreateCommandOptions, command: Command) => {

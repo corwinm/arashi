@@ -1908,6 +1908,61 @@ describe("switch command integration", () => {
     ]);
   });
 
+  test.each([
+    [0, '{"window_id":"window:created"}', true],
+    [1, '{"window_id":"window:created"}', false],
+    [0, "invalid", false],
+    [0, "{}", false],
+    [0, '{"window_id":" "}', false],
+    [0, '{"window_id":42}', false],
+  ] as const)(
+    "targets only the invoking Rex block once (exit %i, %s)",
+    async (exitCode, stdout, ok) => {
+      const block = "block:01a267f7-d981-74b7-bb8e-ad6b371d9776";
+      const path = resolve("/workspace/space ' $(echo nope) & 雪");
+      const commands: string[][] = [];
+      const result = executeSwitch(
+        undefined,
+        { tab: true },
+        {
+          discoverSwitchCandidates: async () => ({
+            candidates: [{ ...candidate, worktreePath: path }],
+            skippedCount: 0,
+          }),
+          env: { REX_BLOCK: block, TERM_PROGRAM: "rex" },
+          findWorkspaceRoot: async () => "/workspace",
+          loadWorkspaceRepositories: async () => ({ repositories: [] }),
+          platform: "darwin",
+          runProcess: async (command) => {
+            commands.push(command);
+            if (command[2] === "window") {
+              return { exitCode, stderr: "", stdout };
+            }
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                windows: [{ layers: [{ blocks: [{ block_id: "other" }, { block_id: block }] }] }],
+              }),
+            };
+          },
+          stdinIsTTY: false,
+          stdoutIsTTY: false,
+        },
+      );
+      if (ok) {
+        expect((await result).launchMode).toBe("rex");
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "LAUNCH_FAILED" });
+      }
+      expect(commands).toEqual([
+        ["which", "rex"],
+        ["rex", "--autostart=false", "session", "inspect", block, "--json"],
+        ["rex", "--autostart=false", "window", "new", "-s", block, "--cwd", path, "--json"],
+      ]);
+    },
+  );
+
   test("uses a resolved VS Code bundle for a zero-config explicit switch", async () => {
     const bundleLauncher =
       "/Users/Space User/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code";

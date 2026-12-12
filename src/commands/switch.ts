@@ -292,6 +292,7 @@ Configured modes: auto | cd | launch | sesh | herdr
 Precedence: explicit launcher flags, --cd/--launch, configured mode, then automatic context detection.
 By default, launch opens a new OS window or managed independent-session equivalent.
 --tab requests a true tab or equivalent; unsupported mappings fail without opening a window.
+In Rex, --tab opens a focused tab in the invoking pane’s session (requires rex on PATH).
 `,
     )
     .action(async (filter: string | undefined, options: SwitchCommandOptions) => {

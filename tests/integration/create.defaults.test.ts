@@ -8,7 +8,7 @@ import {
 } from "../../src/commands/create.ts";
 import { T3HandoffError, type T3HandoffResult } from "../../src/lib/t3-handoff.ts";
 import { lstat, mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 type CreateCommandDependencies = NonNullable<Parameters<typeof executeCreate>[2]>;
 
@@ -182,40 +182,46 @@ describe("create defaults integration", () => {
     });
   });
 
-  test("dry-run previews tab without requiring runtime target evidence", async () => {
-    let reconciled = false;
-    let created = false;
-    await expect(
-      executeCreate(
-        branchName,
-        { dryRun: true, tab: true },
-        baseDeps({
-          env: {},
-          reconcileManagedIgnore: async (options) => {
-            reconciled = true;
-            return baseDeps().reconcileManagedIgnore!(options);
-          },
-          createCoordinatedWorktrees: async (...args) => {
-            created = true;
-            const summary = await baseDeps().createCoordinatedWorktrees!(...args);
-            return {
-              ...summary,
-              dryRunOutcome: {
-                conflicts: [],
-                overallStatus: "actionable" as const,
-                plannedWorktrees: [],
-                targetActionByRepositoryPath: summary.targetActionByRepositoryPath,
-                summaryCounts: { blockingTotal: 0, conflictTotal: 0, plannedTotal: 0 },
-              },
-              isDryRun: true,
-            };
-          },
-        }),
-      ),
-    ).resolves.toBe(0);
-    expect(reconciled).toBe(true);
-    expect(created).toBe(true);
-  });
+  test.each([{}, { TERM_PROGRAM: "rex" }])(
+    "dry-run previews tab without requiring runtime target evidence %j",
+    async (env) => {
+      let reconciled = false;
+      let created = false;
+      await expect(
+        executeCreate(
+          branchName,
+          { dryRun: true, tab: true },
+          baseDeps({
+            env,
+            runProcess: async () => {
+              throw new Error("unexpected process");
+            },
+            reconcileManagedIgnore: async (options) => {
+              reconciled = true;
+              return baseDeps().reconcileManagedIgnore!(options);
+            },
+            createCoordinatedWorktrees: async (...args) => {
+              created = true;
+              const summary = await baseDeps().createCoordinatedWorktrees!(...args);
+              return {
+                ...summary,
+                dryRunOutcome: {
+                  conflicts: [],
+                  overallStatus: "actionable" as const,
+                  plannedWorktrees: [],
+                  targetActionByRepositoryPath: summary.targetActionByRepositoryPath,
+                  summaryCounts: { blockingTotal: 0, conflictTotal: 0, plannedTotal: 0 },
+                },
+                isDryRun: true,
+              };
+            },
+          }),
+        ),
+      ).resolves.toBe(0);
+      expect(reconciled).toBe(true);
+      expect(created).toBe(true);
+    },
+  );
 
   test("rejects a destination collision before managed-ignore or create mutation", async () => {
     const events: string[] = [];
@@ -662,6 +668,69 @@ describe("create defaults integration", () => {
         expect(events).toEqual([]);
       } finally {
         await rm(fixtureRoot, { force: true, recursive: true });
+      }
+    },
+  );
+
+  const rexBlock = "block:01a267f7-d981-74b7-bb8e-ad6b371d9776";
+  test.each([
+    ["blank", " ", 0],
+    ["partial", "371d9776", 0],
+    ["missing CLI", rexBlock, 1],
+    ["stale", rexBlock, 2],
+    ["malformed", rexBlock, 2],
+    ["different session", rexBlock, 2],
+    ["live", rexBlock, 3],
+  ] as const)(
+    "preflights Rex before create hooks and mutations (%s)",
+    async (scenario, block, count) => {
+      const events: string[] = [];
+      const result = executeCreate(
+        branchName,
+        { tab: true },
+        baseDeps({
+          createCoordinatedWorktrees: async () => {
+            events.push("create");
+            return createSummary(resolve("/workspace/rex & spaces"));
+          },
+          env: { REX_BLOCK: block, TERM_PROGRAM: "rex" },
+          platform: "darwin",
+          reconcileManagedIgnore: async (...args) => {
+            events.push("ignore");
+            return baseDeps().reconcileManagedIgnore!(...args);
+          },
+          runProcess: async (command) => {
+            events.push(command.join(" "));
+            if (command[0] === "which") {
+              return { exitCode: scenario === "missing CLI" ? 1 : 0, stderr: "", stdout: "" };
+            }
+            if (command[2] === "window") {
+              return { exitCode: 0, stderr: "", stdout: '{"window_id":"created"}' };
+            }
+            const pane = { block_id: scenario === "different session" ? "other" : block };
+            return {
+              exitCode: scenario === "stale" ? 3 : 0,
+              stderr: "",
+              stdout:
+                scenario === "malformed"
+                  ? "bad"
+                  : JSON.stringify({ windows: [{ layers: [{ blocks: [pane] }] }] }),
+            };
+          },
+        }),
+      );
+      const checks = ["which rex", `rex --autostart=false session inspect ${block} --json`];
+      if (scenario === "live") {
+        await expect(result).resolves.toBe(0);
+        expect(events).toEqual([
+          ...checks,
+          "ignore",
+          "create",
+          `rex --autostart=false window new -s ${block} --cwd ${resolve("/workspace/rex & spaces")} --json`,
+        ]);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "TAB_DISPOSITION_UNSUPPORTED" });
+        expect(events).toEqual(checks.slice(0, count));
       }
     },
   );
