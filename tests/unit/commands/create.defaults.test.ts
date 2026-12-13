@@ -165,7 +165,7 @@ describe("resolveCreateDefaults", () => {
     expect(resolved.shouldSwitch).toBe(resolved.shouldLaunch);
   });
 
-  test.each(["sesh", "herdr"] as const)(
+  test.each(["sesh", "herdr", "rex"] as const)(
     "--tab bypasses configured create %s without repeating --launch",
     (launch) => {
       expect(
@@ -191,7 +191,7 @@ describe("resolveCreateDefaults", () => {
     ).toMatchObject({ disposition: "tab", launchMode: "auto" });
   });
 
-  test.each(["sesh", "herdr", "tmux"] as const)(
+  test.each(["sesh", "herdr", "rex", "tmux"] as const)(
     "--tab preserves explicit create launcher --%s",
     (launcher) => {
       expect(
@@ -215,7 +215,7 @@ describe("resolveCreateDefaults", () => {
       .configureOutput({ writeOut: (value) => (help += value) })
       .outputHelp();
     expect(help).toContain(
-      "Precedence: --tmux/--sesh/--herdr, --tab/--launch, --no-launch, matching configured scope, then none.",
+      "Precedence: --tmux/--sesh/--herdr/--rex, --tab/--launch, --no-launch, matching configured scope, then none.",
     );
   });
 
@@ -242,7 +242,7 @@ describe("resolveCreateDefaults", () => {
     });
   });
 
-  test.each(["sesh", "herdr"] as const)(
+  test.each(["sesh", "herdr", "rex"] as const)(
     "rejects explicit tmux with explicit %s before defaults resolve",
     (launcher) => {
       expect(() =>

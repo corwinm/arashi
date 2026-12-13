@@ -20,10 +20,10 @@ import {
 } from "../lib/user-config.ts";
 
 interface EffectiveOptions {
-  createLaunch?: "none" | "auto" | "sesh" | "herdr";
+  createLaunch?: "none" | "auto" | "sesh" | "herdr" | "rex";
   createSwitch?: boolean;
   json?: boolean;
-  switchMode?: "auto" | "cd" | "launch" | "sesh" | "herdr";
+  switchMode?: "auto" | "cd" | "launch" | "sesh" | "herdr" | "rex";
   worktreesDir?: string;
 }
 
@@ -143,6 +143,7 @@ const createEffectiveCommand = (): Command =>
         "auto",
         "sesh",
         "herdr",
+        "rex",
       ]),
     )
     .addOption(
@@ -152,6 +153,7 @@ const createEffectiveCommand = (): Command =>
         "launch",
         "sesh",
         "herdr",
+        "rex",
       ]),
     )
     .option("--worktrees-dir <path>", "Inspect with an explicit worktree directory")

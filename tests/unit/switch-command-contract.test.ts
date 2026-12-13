@@ -20,7 +20,7 @@ describe("unified switch mode command contract", () => {
     expect(
       command?.options.find((option) => option.long === "--ignore-configured-launcher")
         ?.description,
-    ).toBe("Bypass a configured sesh or Herdr launcher for this invocation");
+    ).toBe("Bypass a configured sesh, Herdr, or Rex launcher for this invocation");
   });
   test("publishes canonical descriptions and explicit legacy deprecation metadata", () => {
     const contract = generateCommandContract(
@@ -38,7 +38,7 @@ describe("unified switch mode command contract", () => {
     });
     expect(byLong("--ignore-configured-launcher")).toMatchObject({
       deprecated: false,
-      description: "Bypass a configured sesh or Herdr launcher for this invocation",
+      description: "Bypass a configured sesh, Herdr, or Rex launcher for this invocation",
       hidden: false,
     });
     expect(byLong("--no-cd")).toMatchObject({

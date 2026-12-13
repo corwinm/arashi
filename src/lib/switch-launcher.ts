@@ -1,3 +1,9 @@
+import {
+  launchRexSession,
+  preflightRexSession,
+  verifyRexApp,
+  type RexTarget,
+} from "./rex-session.ts";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -58,6 +64,7 @@ export interface LaunchPreflight extends LaunchPlan {
   ideTarget?: { ide: SupportedIde; target: IdeLauncherTarget };
   macTarget?: MacTargetEvidence;
   rexBlock?: string;
+  rexTarget?: RexTarget;
   seshAvailable?: true;
 }
 
@@ -98,6 +105,7 @@ export interface LaunchSwitchOptions {
   disposition: LaunchDisposition;
   herdr?: boolean;
   sesh?: boolean;
+  rex?: boolean;
   tmux?: boolean;
   preferredIde?: SupportedIde;
   requirePreferredIde?: boolean;
@@ -155,6 +163,48 @@ export async function launchSwitchTarget(
       platform,
       runProcess,
     }));
+
+  if (preflight?.launcher === "rex") {
+    if (preflight.rexTarget) {
+      const ctx = { env: childEnv, cwd: process.cwd(), runProcess };
+      if (deps.preflight) {
+        const current = await verifyRexApp(
+          ctx,
+          preflight.rexTarget.block,
+          preflight.rexTarget.source,
+        );
+        if (current.client !== preflight.rexTarget.client)
+          throw new SwitchCommandError(
+            "Rex app changed after preflight.",
+            SwitchCommandErrorCode.LAUNCH_FAILED,
+          );
+      }
+      return launchRexSession(candidate, preflight.rexTarget, ctx);
+    }
+    const block = preflight.rexBlock;
+    if (!block) {
+      throwRexUnsupported("Run --tab from a live Rex pane.");
+    }
+    const cwd = resolve(candidate.worktreePath);
+    const command = [
+      "rex",
+      "--autostart=false",
+      "window",
+      "new",
+      "-s",
+      block,
+      "--cwd",
+      cwd,
+      "--json",
+    ];
+    const result = await runProcess(command, { cwd, env: childEnv });
+    const windowId = parseRexResponse(result.stdout)?.window_id;
+    if (result.exitCode !== 0 || typeof windowId !== "string" || !windowId.trim()) {
+      const detail = result.stderr.trim() || "Rex did not confirm a window_id.";
+      throwLaunchFailure(cwd, command, `${detail} Check Rex tabs before retrying.`);
+    }
+    return { command, disposition, mode: "rex" };
+  }
 
   if (options.tmux) {
     if (!isTmuxSession(env)) {
@@ -287,32 +337,6 @@ export async function launchSwitchTarget(
     });
   }
 
-  if (preflight?.launcher === "rex") {
-    const block = preflight.rexBlock;
-    if (!block) {
-      throwRexUnsupported("Run --tab from a live Rex pane.");
-    }
-    const cwd = resolve(candidate.worktreePath);
-    const command = [
-      "rex",
-      "--autostart=false",
-      "window",
-      "new",
-      "-s",
-      block,
-      "--cwd",
-      cwd,
-      "--json",
-    ];
-    const result = await runProcess(command, { cwd, env: childEnv });
-    const windowId = parseRexResponse(result.stdout)?.window_id;
-    if (result.exitCode !== 0 || typeof windowId !== "string" || !windowId.trim()) {
-      const detail = result.stderr.trim() || "Rex did not confirm a window_id.";
-      throwLaunchFailure(cwd, command, `${detail} Check Rex tabs before retrying.`);
-    }
-    return { command, disposition, mode: "rex" };
-  }
-
   const terminalAppResult = await launchWithDetectedTerminalApp(candidate, {
     env: childEnv,
     platform,
@@ -384,7 +408,8 @@ export function resolveLaunchPlanForOptions(
   platform: NodeJS.Platform,
 ): LaunchPlan | null {
   let launcher: LaunchFamily;
-  if (options.tmux) launcher = "tmux";
+  if (options.rex) launcher = "rex";
+  else if (options.tmux) launcher = "tmux";
   else if (options.sesh) launcher = "sesh";
   else if (options.herdr) launcher = "herdr";
   else if (options.preferredIde && options.requirePreferredIde) launcher = "ide";
@@ -456,6 +481,7 @@ export async function preflightLaunchSwitchTarget(
 
   const managed = detectManagedSwitchContext(deps.env);
   if (
+    !options.rex &&
     !options.tmux &&
     !options.sesh &&
     !options.herdr &&
@@ -504,13 +530,18 @@ export async function preflightLaunchSwitchTarget(
       macTarget,
     };
   }
-  const rexBlock =
+  const rexEvidence =
     plan?.launcher === "rex"
-      ? await preflightRex(stripDirectiveEnvironment(deps.env), deps.platform, runProcess)
+      ? await preflightRex(
+          stripDirectiveEnvironment(deps.env),
+          deps.platform,
+          runProcess,
+          options.disposition,
+        )
       : undefined;
   return plan
     ? {
-        ...(rexBlock ? { rexBlock } : {}),
+        ...rexEvidence,
         ...plan,
         ...(seshAvailable ? { seshAvailable: true as const } : {}),
         ...(managed === "vscode" || managed === "cursor" || managed === "kiro"
@@ -526,7 +557,7 @@ function resolveLaunchPlanAfterAutoIde(
   platform: NodeJS.Platform,
   managed: ManagedSwitchContext | null,
 ): LaunchPlan | null {
-  if (options.tmux || options.sesh || options.herdr || options.preferredIde) {
+  if (options.rex || options.tmux || options.sesh || options.herdr || options.preferredIde) {
     return resolveLaunchPlanForOptions(options, env, platform);
   }
   if (managed && managed !== "vscode" && managed !== "cursor" && managed !== "kiro") {
@@ -589,20 +620,26 @@ async function preflightRex(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform,
   runProcess: SwitchProcessRunner,
-): Promise<string> {
+  disposition: LaunchDisposition,
+) {
+  const unsupported = (message: string): never => {
+    if (disposition === "tab") throwRexUnsupported(message);
+    throw new SwitchCommandError(message, SwitchCommandErrorCode.LAUNCH_FAILED);
+  };
   const block = rexBlockId(env);
   if (!block) {
-    throwRexUnsupported("Run --tab from a live Rex pane with a full REX_BLOCK ID.");
+    return unsupported("Run from a live Rex pane with a full REX_BLOCK ID.");
   }
   if (!(await isCommandAvailable("rex", { env, platform, runProcess }))) {
-    throwRexUnsupported("Rex CLI missing from PATH. Run `command -v rex` inside a Rex pane.");
+    return unsupported("Rex CLI missing from PATH. Run `command -v rex` inside a Rex pane.");
   }
   const result = await runProcess(
     ["rex", "--autostart=false", "session", "inspect", block, "--json"],
     { cwd: process.cwd(), env },
   );
   // Rex also accepts labels and ID suffixes. Verify the exact pane, even when unfocused.
-  const windows = parseRexResponse(result.stdout)?.windows;
+  const session = parseRexResponse(result.stdout);
+  const windows = session?.windows;
   const found =
     Array.isArray(windows) &&
     windows.some(
@@ -614,11 +651,18 @@ async function preflightRex(
         ),
     );
   if (result.exitCode !== 0 || !found) {
-    throwRexUnsupported(
+    return unsupported(
       'Cannot verify REX_BLOCK in Rex. Check `rex --autostart=false session inspect "$REX_BLOCK" --json` in the invoking pane.',
     );
   }
-  return block;
+  if (disposition === "tab") return { rexBlock: block };
+  return {
+    rexTarget: await preflightRexSession(
+      { env, runProcess, cwd: process.cwd() },
+      block,
+      session?.session_id,
+    ),
+  };
 }
 
 function ensureLaunchSupported(

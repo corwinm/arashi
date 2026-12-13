@@ -79,7 +79,13 @@ describe("generated config schema contracts", () => {
     const schemaPath = join(import.meta.dirname, "..", "..", "schema", "config.schema.json");
     const schema = JSON.parse(await readFile(schemaPath, "utf8")) as ConfigSchema;
 
-    expect(schema.definitions.CreateLaunchMode?.enum).toEqual(["none", "auto", "sesh", "herdr"]);
+    expect(schema.definitions.CreateLaunchMode?.enum).toEqual([
+      "none",
+      "auto",
+      "sesh",
+      "herdr",
+      "rex",
+    ]);
     expect(schema.definitions.CreateCommandDefaults?.properties).toEqual({
       launch: {
         $ref: "#/definitions/CreateLaunchMode",
@@ -106,7 +112,14 @@ describe("generated config schema contracts", () => {
     expect(JSON.stringify(schema.definitions.CreateCommandDefaults)).not.toContain("launchMode");
     expect(JSON.stringify(schema.definitions.CreateCommandDefaults)).not.toContain("launch_mode");
 
-    expect(schema.definitions.SwitchMode?.enum).toEqual(["auto", "cd", "launch", "sesh", "herdr"]);
+    expect(schema.definitions.SwitchMode?.enum).toEqual([
+      "auto",
+      "cd",
+      "launch",
+      "sesh",
+      "herdr",
+      "rex",
+    ]);
     expect(schema.definitions.SwitchCommandDefaults?.properties).toEqual({
       mode: {
         $ref: "#/definitions/SwitchMode",

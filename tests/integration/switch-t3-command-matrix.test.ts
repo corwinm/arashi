@@ -453,7 +453,7 @@ describe("issue392 A07 redundant opt-outs and legal scopes", () => {
 });
 describe("issue392 A08 all configured/personal modes and contexts", () => {
   test.each(
-    ["auto", "cd", "launch", "sesh", "herdr", "omitted"].flatMap((mode) =>
+    ["auto", "cd", "launch", "sesh", "herdr", "rex", "omitted"].flatMap((mode) =>
       formats.flatMap((shell) =>
         formats.flatMap((managed) =>
           ["workspace", "user"].flatMap((source) =>
@@ -499,6 +499,7 @@ describe("issue392 A09 unsupported create-only CLI flags", () => {
     "--sesh",
     "--tmux",
     "--herdr",
+    "--rex",
     "--tab",
     "--vscode",
     "--cursor",

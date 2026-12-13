@@ -1,0 +1,45 @@
+import type { SwitchProcessRunner } from "../../src/lib/switch-launcher.ts";
+
+const suffix = "00000000-0000-4000-8000-000000000001";
+export const block = `block:${suffix}`;
+export const client = `client:${suffix}`;
+export const source = `session:${suffix}`;
+export const destination = `session:${suffix.slice(0, -1)}2`;
+export const rexEnv = { REX_BLOCK: block, TMUX: "nested" };
+export const app = { client_id: client, info: { kind: "app" }, session_ids: [source] };
+export function rexFixture(overrides: Record<string, unknown> = {}) {
+  const calls: string[][] = [];
+  const responses: Record<string, unknown> = {
+    "client.inspect": { actions: [{ name: "session.select" }], client: app },
+    "client.list": {
+      clients: [
+        app,
+        { ...app, client_id: `client:${suffix.slice(0, -1)}3`, info: { kind: "cli" } },
+      ],
+    },
+    "client.perform": { performed_by: client },
+    describe: { input_schema: { properties: { idempotency_key: {}, initial_windows: {} } } },
+    inspect: { session_id: source, windows: [{ layers: [{ blocks: [{ block_id: block }] }] }] },
+    "session.create": {
+      initial_windows: [
+        { block_ids: [`block:${suffix.slice(0, -1)}2`], window_id: `window:${suffix}` },
+      ],
+      session_id: destination,
+    },
+    "session.list_blocks": { blocks: [{ block_id: block, owner: client }] },
+    window: { window_id: "tab" },
+    ...overrides,
+  };
+  const runProcess: SwitchProcessRunner = async (command) => {
+    calls.push(command);
+    const method = command.includes("describe")
+      ? "describe"
+      : command.find((arg) => arg in responses);
+    const value = method ? responses[method] : {};
+    if (value instanceof Error) {
+      return { exitCode: 1, stderr: value.message, stdout: "" };
+    }
+    return { exitCode: 0, stderr: "", stdout: JSON.stringify(value) };
+  };
+  return { calls, runProcess };
+}

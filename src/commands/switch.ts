@@ -42,7 +42,7 @@ import { findConfiguredWorkspaceRoots, resolveWorkspaceContext } from "../lib/wo
 
 type LoadWorkspaceRepositoriesResult = Awaited<ReturnType<typeof loadWorkspaceRepositories>>;
 type Config = NonNullable<LoadWorkspaceRepositoriesResult["config"]>;
-type LaunchMode = "auto" | "sesh" | "herdr";
+type LaunchMode = "auto" | "sesh" | "herdr" | "rex";
 type SwitchBehaviorMode = "launch" | "cd" | "auto";
 type LaunchSwitchResult = Awaited<ReturnType<typeof launchSwitchTarget>>;
 type SwitchCandidateDiscoveryResult = Awaited<ReturnType<typeof discoverSwitchCandidates>>;
@@ -79,6 +79,7 @@ export interface SwitchCommandOptions {
   t3Effort?: string;
   t3Intent?: string;
   tab?: boolean;
+  rex?: boolean;
   herdr?: boolean;
   sesh?: boolean;
   tmux?: boolean;
@@ -113,6 +114,7 @@ class LegacyCompatibilityOption extends Option {
 
 interface LaunchResolution {
   disposition: LaunchDisposition;
+  rex?: boolean;
   herdr?: boolean;
   preferredIde?: SupportedIde;
   requirePreferredIde?: boolean;
@@ -248,6 +250,7 @@ export function createCommand(): Command {
     .option("--path", "Treat argument as exact worktree path")
     .option("--sesh", "Use sesh in tmux mode")
     .option("--tmux", "Force launch in a new plain tmux window")
+    .option("--rex", "Open a fresh Rex session in the invoking app (with --tab, open a Rex tab)")
     .option("--herdr", "Open or focus the selected worktree in Herdr")
     .option("--tab", "Opens the selected worktree in a tab and bypasses configured launch defaults")
     .option("--cd", "Change the current shell directory when shell integration is active")
@@ -258,7 +261,7 @@ export function createCommand(): Command {
     .option("--kiro", "Open the selected worktree in Kiro")
     .option(
       "--ignore-configured-launcher",
-      "Bypass a configured sesh or Herdr launcher for this invocation",
+      "Bypass a configured sesh, Herdr, or Rex launcher for this invocation",
     )
     .addOption(deprecatedNoDefaultLaunch)
     .option("--repos", "Use child repositories only")
@@ -288,7 +291,7 @@ project/thread in your connected client. Conversation state is not transferred. 
 reconciles its saved IDs; unresolved attempts cannot be bypassed with a fresh intent. Preserve
 receipts and stale locks until owner termination and exact native evidence justify manual recovery.
 
-Configured modes: auto | cd | launch | sesh | herdr
+Configured modes: auto | cd | launch | sesh | herdr | rex
 Precedence: explicit launcher flags, --cd/--launch, configured mode, then automatic context detection.
 By default, launch opens a new OS window or managed independent-session equivalent.
 --tab requests a true tab or equivalent; unsupported mappings fail without opening a window.
@@ -1028,7 +1031,7 @@ const validateSwitchOptions = (options: SwitchCommandOptions): void => {
     if (
       options.cd === true ||
       hasLegacyNoCd(options) ||
-      ["launch", "tab", "tmux", "sesh", "herdr", "vscode", "cursor", "kiro"].some(
+      ["launch", "tab", "tmux", "sesh", "herdr", "rex", "vscode", "cursor", "kiro"].some(
         (key) => options[key as keyof SwitchCommandOptions] === true,
       )
     ) {
@@ -1098,9 +1101,11 @@ export const resolveSwitchResolution = ({
     options.ignoreConfiguredLauncher === true || hasLegacyNoDefaultLaunch(options);
 
   const configLaunchMode: LaunchMode | undefined =
-    configMode === SESH_LAUNCH_MODE || configMode === HERDR_LAUNCH_MODE ? configMode : undefined;
+    configMode === SESH_LAUNCH_MODE || configMode === HERDR_LAUNCH_MODE || configMode === "rex"
+      ? configMode
+      : undefined;
   const configBehaviorMode: SwitchBehaviorMode | undefined =
-    configMode === SESH_LAUNCH_MODE || configMode === HERDR_LAUNCH_MODE
+    configMode === SESH_LAUNCH_MODE || configMode === HERDR_LAUNCH_MODE || configMode === "rex"
       ? LAUNCH_SWITCH_MODE
       : configMode;
 
@@ -1125,10 +1130,11 @@ export const resolveSwitchResolution = ({
 const resolveLaunchOptions = (
   options: SwitchCommandOptions,
   configLaunchMode: LaunchMode | undefined,
-  explicitLauncher: SupportedIde | "tmux" | "sesh" | "herdr" | undefined,
+  explicitLauncher: SupportedIde | "tmux" | "sesh" | "herdr" | "rex" | undefined,
   ignoreConfiguredLauncher: boolean,
 ): LaunchResolution => {
   const disposition: LaunchDisposition = options.tab === true ? "tab" : "window";
+  if (explicitLauncher === "rex") return { disposition, rex: true, sesh: false };
   if (explicitLauncher === "tmux") {
     return { disposition, tmux: true };
   }
@@ -1152,6 +1158,7 @@ const resolveLaunchOptions = (
     optOut: ignoreConfiguredLauncher || options.tab === true,
   });
 
+  if (resolvedLaunchMode.value === "rex") return { disposition, rex: true, sesh: false };
   if (resolvedLaunchMode.value === HERDR_LAUNCH_MODE) {
     return { disposition, herdr: true, sesh: false };
   }
@@ -1208,15 +1215,16 @@ const resolveSwitchBehavior = ({
 
 const resolveExplicitLauncher = (
   options: SwitchCommandOptions,
-): SupportedIde | "tmux" | "sesh" | "herdr" | undefined => {
+): SupportedIde | "tmux" | "sesh" | "herdr" | "rex" | undefined => {
   const launchOverrides = [
     options.tmux === true ? "tmux" : null,
+    options.rex === true ? "rex" : null,
     options.herdr === true ? "herdr" : null,
     options.sesh === true ? "sesh" : null,
     options.vscode === true ? "vscode" : null,
     options.cursor === true ? "cursor" : null,
     options.kiro === true ? "kiro" : null,
-  ].filter((value): value is "tmux" | "sesh" | "herdr" | SupportedIde => value !== null);
+  ].filter((value): value is "tmux" | "sesh" | "herdr" | "rex" | SupportedIde => value !== null);
 
   if (launchOverrides.length > ONE) {
     throw new SwitchCommandError(

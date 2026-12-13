@@ -13,7 +13,7 @@ const rawConfig = (switchDefaults?: Record<string, unknown>) => ({
 });
 
 describe("unified switch config contract", () => {
-  test.each(["auto", "cd", "launch", "sesh", "herdr"] as const)(
+  test.each(["auto", "cd", "launch", "sesh", "herdr", "rex"] as const)(
     "accepts canonical mode %s",
     (mode) => {
       const normalized = normalizeConfig(rawConfig({ mode }));
@@ -29,7 +29,7 @@ describe("unified switch config contract", () => {
   test("rejects an unsupported mode instead of dropping it", () => {
     expect(() => normalizeConfig(rawConfig({ mode: "tmux" }))).toThrowError(
       new ConfigValidationError([
-        'defaults.switch.mode: must be one of "auto", "cd", "launch", "sesh", or "herdr"',
+        'defaults.switch.mode: must be one of "auto", "cd", "launch", "sesh", "herdr", or "rex"',
       ]),
     );
   });
@@ -70,7 +70,7 @@ describe("unified switch config contract", () => {
         reposDir: "./repos",
         version: "1.0.0",
       }),
-    ).toThrow(/must be one of "none", "auto", "sesh", or "herdr"/);
+    ).toThrow(/must be one of "none", "auto", "sesh", "herdr", or "rex"/);
   });
 });
 

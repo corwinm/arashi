@@ -29,10 +29,13 @@ const rawConfig = (defaults?: Record<string, unknown>) => ({
 });
 
 describe("canonical create launch configuration", () => {
-  test.each(["none", "auto", "sesh", "herdr"] as const)("accepts canonical launch %s", (launch) => {
-    const normalized = normalizeConfig(rawConfig({ create: { launch, switch: false } }));
-    expect(normalized.defaults?.create).toEqual({ launch, switch: false });
-  });
+  test.each(["none", "auto", "sesh", "herdr", "rex"] as const)(
+    "accepts canonical launch %s",
+    (launch) => {
+      const normalized = normalizeConfig(rawConfig({ create: { launch, switch: false } }));
+      expect(normalized.defaults?.create).toEqual({ launch, switch: false });
+    },
+  );
 
   test("preserves absent launch and independent switch", () => {
     expect(normalizeConfig(rawConfig({ create: { switch: true } })).defaults?.create).toEqual({
@@ -44,7 +47,7 @@ describe("canonical create launch configuration", () => {
     expect(() => normalizeConfig(rawConfig(wrap({ launch: "tmux", switch: "yes" })))).toThrowError(
       new ConfigValidationError([
         `${scope}.switch: must be a boolean if present`,
-        `${scope}.launch: must be one of "none", "auto", "sesh", or "herdr"`,
+        `${scope}.launch: must be one of "none", "auto", "sesh", "herdr", or "rex"`,
       ]),
     );
   });
