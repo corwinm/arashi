@@ -1,3 +1,22 @@
+## [1.41.0](https://github.com/corwinm/arashi/compare/v1.40.0...v1.41.0) (2026-12-13)
+
+### Features
+
+- **doctor:** add independent T3 readiness diagnostics ([#211](https://github.com/corwinm/arashi/issues/211)) ([6d9ea58](https://github.com/corwinm/arashi/commit/6d9ea58c19c69ecc497a14112fe0300a53dc8709))
+- **launch:** open switch and create tabs in the invoking Rex session ([#228](https://github.com/corwinm/arashi/issues/228)) ([b728f7e](https://github.com/corwinm/arashi/commit/b728f7e74cbe976f873bb48473eeca199485b7a7))
+
+### Bug Fixes
+
+- **deps:** patch both undici security release lines ([#219](https://github.com/corwinm/arashi/issues/219)) ([fc67a20](https://github.com/corwinm/arashi/commit/fc67a20d546a598058e7e1c89d1de5589b571ed2))
+- **deps:** patch cross-spawn GHSA-w3gc-668g-rf8f ([#226](https://github.com/corwinm/arashi/issues/226)) ([c4c3c9c](https://github.com/corwinm/arashi/commit/c4c3c9c8a252bc0234ec6ad88c19ccabef437c2b))
+- **deps:** patch cross-spawn security advisories ([#223](https://github.com/corwinm/arashi/issues/223)) ([6e35a97](https://github.com/corwinm/arashi/commit/6e35a97a18921fd3c3314872965ebf87115ac016))
+- **deps:** patch glob and minimatch advisories ([#222](https://github.com/corwinm/arashi/issues/222)) ([f57c959](https://github.com/corwinm/arashi/commit/f57c9596bd4baa55254ca95f159582959f53a2ed))
+- **deps:** patch schema generator glob and minimatch family ([#220](https://github.com/corwinm/arashi/issues/220)) ([b85b196](https://github.com/corwinm/arashi/commit/b85b1963c7b8166dd980a9dd93d28a85c9df590f))
+- **deps:** patch tinypool and source-map-js security advisories ([#212](https://github.com/corwinm/arashi/issues/212)) ([c3c6f15](https://github.com/corwinm/arashi/commit/c3c6f15ba66edb38fe055a351bed7aed005a5a6c))
+- **deps:** patch Vitest and Vite security advisories ([#216](https://github.com/corwinm/arashi/issues/216)) ([862e246](https://github.com/corwinm/arashi/commit/862e2462d2362f61487c6235607b89f4f4c91c25))
+- **deps:** update handlebars security patch ([#214](https://github.com/corwinm/arashi/issues/214)) ([4b4d685](https://github.com/corwinm/arashi/commit/4b4d6853f95dae79f3ebf86e6df222766ffb4858))
+- settle URL rewrites and bound Windows fixture cleanup ([#217](https://github.com/corwinm/arashi/issues/217)) ([b108a07](https://github.com/corwinm/arashi/commit/b108a0750e6b96dbc59871dbdac76e1396f2d9f2))
+
 ## [1.40.0](https://github.com/corwinm/arashi/compare/v1.39.0...v1.40.0) (2026-10-03)
 
 ### Features
