@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import {
   nativeChildEnvironment,
   readT3CliVersion,
@@ -16,7 +16,7 @@ if (!process.versions.bun) {
   throw new Error("Bun application boundary required");
 }
 const run = promisify(execFile);
-const root = await mkdtemp(join(tmpdir(), "arashi-child-boundary-"));
+const root = await realpath(await mkdtemp(join(tmpdir(), "arashi-child-boundary-")));
 const cwd = join(root, "checkout 'quoted' \"double\" space");
 const baseDir = join(root, "profile 'quoted' \"double\" $(touch shell-marker)");
 const cli = join(root, "t3 'quoted' \"double\" executable");
