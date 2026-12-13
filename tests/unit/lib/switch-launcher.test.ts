@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import {
   detectIntegratedIde,
@@ -9,6 +10,7 @@ import {
   preflightLaunchSwitchTarget,
   resolveIdeLauncherTarget,
   resolveLaunchPlan,
+  resolveLaunchPlanForOptions,
 } from "../../../src/lib/switch-launcher.ts";
 import type { SwitchCandidate } from "../../../src/core/switch.ts";
 import { SwitchCommandErrorCode } from "../../../src/types/switch.ts";
@@ -238,11 +240,33 @@ describe("launch disposition matrix", () => {
     expect(isKittySession(env)).toBe(expected);
   });
 
+  test("only automatic tabs use Rex after explicit and managed contexts", () => {
+    const env = { REX_BLOCK: "block:01a267f7-d981-74b7-bb8e-ad6b371d9776", TERM_PROGRAM: "rex" };
+    const tab = { disposition: "tab" } as const;
+    expect(resolveLaunchPlanForOptions(tab, env, "darwin")).toMatchObject({
+      launcher: "rex",
+      supported: true,
+    });
+    expect(resolveLaunchPlanForOptions(tab, { ...env, TMUX: "active" }, "darwin")?.launcher).toBe(
+      "tmux",
+    );
+    expect(resolveLaunchPlanForOptions({ ...tab, herdr: true }, env, "darwin")?.launcher).toBe(
+      "herdr",
+    );
+    expect(resolveLaunchPlanForOptions({ disposition: "window" }, env, "darwin")?.launcher).toBe(
+      "fallback",
+    );
+    expect(resolveLaunchPlanForOptions(tab, { REX_BLOCK: env.REX_BLOCK }, "darwin")?.launcher).toBe(
+      "fallback",
+    );
+  });
+
   test.each([
+    [{ REX_BLOCK: "stale", TERM_PROGRAM: "rex", TMUX: "/tmp/tmux" }, ["tmux", "new-window"]],
     [{ TMUX: "/tmp/tmux", TERM_PROGRAM: "ghostty" }, ["tmux", "new-window"]],
     [{ HERDR_ENV: "1", HERDR_WORKSPACE_ID: "ws-7", TERM_PROGRAM: "ghostty" }, ["herdr", "tab"]],
     [{ CMUX_WORKSPACE_ID: "ws-1", TERM_PROGRAM: "ghostty" }, ["cmux", "workspace"]],
-  ] as const)("keeps managed context ahead of containing Ghostty %#", async (env, prefix) => {
+  ] as const)("keeps managed context ahead of containing terminal %#", async (env, prefix) => {
     const commands: string[][] = [];
     await launchSwitchTarget(
       candidate,
@@ -265,9 +289,9 @@ describe("launch disposition matrix", () => {
       },
     );
     expect(commands[0]?.slice(0, 2)).toEqual(prefix);
-    expect(commands.some((command) => command[0] === "osascript" || command[0] === "ghostty")).toBe(
-      false,
-    );
+    expect(
+      commands.some((command) => ["osascript", "ghostty", "rex"].includes(command[0] ?? "")),
+    ).toBe(false);
   });
 
   test.each(["window", "tab"] as const)(
@@ -525,6 +549,56 @@ describe("launch disposition matrix", () => {
     ).rejects.toMatchObject({ code: SwitchCommandErrorCode.LAUNCH_FAILED });
     expect(commands).toHaveLength(1);
   });
+
+  test.each(["code", "cursor", "kiro"])(
+    "opens a Rex tab when inherited IDE hints point to unavailable %s",
+    async (ide) => {
+      const block = "block:01a267f7-d981-74b7-bb8e-ad6b371d9776";
+      const commands: string[][] = [];
+      const result = await launch(
+        "tab",
+        { REX_BLOCK: block, TERM_PROGRAM: "rex", VSCODE_GIT_IPC_HANDLE: ide },
+        "darwin",
+        async (command) => {
+          commands.push(command);
+          if (command[0] === "which") {
+            return { exitCode: command[1] === ide ? 1 : 0, stderr: "", stdout: "" };
+          }
+          const response =
+            command[2] === "session"
+              ? {
+                  windows: [
+                    {
+                      layers: [
+                        { blocks: [{ block_id: "other" }] },
+                        { blocks: [{ block_id: block }] },
+                      ],
+                    },
+                  ],
+                }
+              : { window_id: "window:created" };
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify(response) };
+        },
+      );
+      expect(result.mode).toBe("rex");
+      expect(commands).toEqual([
+        ["which", ide],
+        ["which", "rex"],
+        ["rex", "--autostart=false", "session", "inspect", block, "--json"],
+        [
+          "rex",
+          "--autostart=false",
+          "window",
+          "new",
+          "-s",
+          block,
+          "--cwd",
+          resolve(candidate.worktreePath),
+          "--json",
+        ],
+      ]);
+    },
+  );
 
   test("rejects an available IDE tab but lets an unavailable auto IDE reach fallback capability", async () => {
     const availableCalls: string[][] = [];
