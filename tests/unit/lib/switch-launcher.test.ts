@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import {
   detectIntegratedIde,
@@ -548,6 +549,56 @@ describe("launch disposition matrix", () => {
     ).rejects.toMatchObject({ code: SwitchCommandErrorCode.LAUNCH_FAILED });
     expect(commands).toHaveLength(1);
   });
+
+  test.each(["code", "cursor", "kiro"])(
+    "opens a Rex tab when inherited IDE hints point to unavailable %s",
+    async (ide) => {
+      const block = "block:01a267f7-d981-74b7-bb8e-ad6b371d9776";
+      const commands: string[][] = [];
+      const result = await launch(
+        "tab",
+        { REX_BLOCK: block, TERM_PROGRAM: "rex", VSCODE_GIT_IPC_HANDLE: ide },
+        "darwin",
+        async (command) => {
+          commands.push(command);
+          if (command[0] === "which") {
+            return { exitCode: command[1] === ide ? 1 : 0, stderr: "", stdout: "" };
+          }
+          const response =
+            command[2] === "session"
+              ? {
+                  windows: [
+                    {
+                      layers: [
+                        { blocks: [{ block_id: "other" }] },
+                        { blocks: [{ block_id: block }] },
+                      ],
+                    },
+                  ],
+                }
+              : { window_id: "window:created" };
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify(response) };
+        },
+      );
+      expect(result.mode).toBe("rex");
+      expect(commands).toEqual([
+        ["which", ide],
+        ["which", "rex"],
+        ["rex", "--autostart=false", "session", "inspect", block, "--json"],
+        [
+          "rex",
+          "--autostart=false",
+          "window",
+          "new",
+          "-s",
+          block,
+          "--cwd",
+          resolve(candidate.worktreePath),
+          "--json",
+        ],
+      ]);
+    },
+  );
 
   test("rejects an available IDE tab but lets an unavailable auto IDE reach fallback capability", async () => {
     const availableCalls: string[][] = [];

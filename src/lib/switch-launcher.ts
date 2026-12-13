@@ -256,19 +256,19 @@ export async function launchSwitchTarget(
     });
   }
 
-  if (managedContext === "vscode" || managedContext === "cursor" || managedContext === "kiro") {
+  const unavailableIde =
+    preflight?.autoIde?.available === false ? preflight.autoIde.ide : undefined;
+  if (
+    managedContext !== unavailableIde &&
+    (managedContext === "vscode" || managedContext === "cursor" || managedContext === "kiro")
+  ) {
     const launchResult = await launchWithPreferredIde(candidate, managedContext, {
       env: childEnv,
       platform,
       requireAvailability: false,
       runProcess,
       disposition,
-      target:
-        preflight?.ideTarget?.ide === managedContext
-          ? preflight.ideTarget.target
-          : preflight?.autoIde?.ide === managedContext && !preflight.autoIde.available
-            ? null
-            : undefined,
+      target: preflight?.ideTarget?.ide === managedContext ? preflight.ideTarget.target : undefined,
       homeDirectory: deps.homeDirectory,
       pathExists: deps.pathExists,
     });
@@ -1186,22 +1186,21 @@ async function launchWithPreferredIde(
     platform: NodeJS.Platform;
     requireAvailability: boolean;
     runProcess: SwitchProcessRunner;
-    target?: IdeLauncherTarget | null;
+    target?: IdeLauncherTarget;
   },
 ): Promise<LaunchSwitchResult | null> {
   if (deps.disposition === "tab") {
     ensureLaunchSupported("ide", deps.disposition, deps.env, deps.platform);
   }
   const target =
-    deps.target === undefined
-      ? await resolveIdeLauncherTarget(ide, {
-          env: deps.env,
-          homeDirectory: deps.homeDirectory,
-          pathExists: deps.pathExists,
-          platform: deps.platform,
-          runProcess: deps.runProcess,
-        })
-      : deps.target;
+    deps.target ??
+    (await resolveIdeLauncherTarget(ide, {
+      env: deps.env,
+      homeDirectory: deps.homeDirectory,
+      pathExists: deps.pathExists,
+      platform: deps.platform,
+      runProcess: deps.runProcess,
+    }));
 
   if (!target) {
     if (!deps.requireAvailability) return null;

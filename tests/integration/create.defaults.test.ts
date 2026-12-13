@@ -681,6 +681,7 @@ describe("create defaults integration", () => {
     ["malformed", rexBlock, 2],
     ["different session", rexBlock, 2],
     ["live", rexBlock, 3],
+    ["unavailable auto IDE", rexBlock, 3],
   ] as const)(
     "preflights Rex before create hooks and mutations (%s)",
     async (scenario, block, count) => {
@@ -693,7 +694,11 @@ describe("create defaults integration", () => {
             events.push("create");
             return createSummary(resolve("/workspace/rex & spaces"));
           },
-          env: { REX_BLOCK: block, TERM_PROGRAM: "rex" },
+          env: {
+            REX_BLOCK: block,
+            TERM_PROGRAM: "rex",
+            ...(scenario === "unavailable auto IDE" ? { VSCODE_GIT_IPC_HANDLE: "inherited" } : {}),
+          },
           platform: "darwin",
           reconcileManagedIgnore: async (...args) => {
             events.push("ignore");
@@ -702,7 +707,11 @@ describe("create defaults integration", () => {
           runProcess: async (command) => {
             events.push(command.join(" "));
             if (command[0] === "which") {
-              return { exitCode: scenario === "missing CLI" ? 1 : 0, stderr: "", stdout: "" };
+              return {
+                exitCode: command[1] === "code" || scenario === "missing CLI" ? 1 : 0,
+                stderr: "",
+                stdout: "",
+              };
             }
             if (command[2] === "window") {
               return { exitCode: 0, stderr: "", stdout: '{"window_id":"created"}' };
@@ -720,7 +729,10 @@ describe("create defaults integration", () => {
         }),
       );
       const checks = ["which rex", `rex --autostart=false session inspect ${block} --json`];
-      if (scenario === "live") {
+      if (scenario === "unavailable auto IDE") {
+        checks.unshift("which code");
+      }
+      if (scenario === "live" || scenario === "unavailable auto IDE") {
         await expect(result).resolves.toBe(0);
         expect(events).toEqual([
           ...checks,
