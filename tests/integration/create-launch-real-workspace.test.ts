@@ -118,6 +118,20 @@ afterEach(async () => {
 });
 
 describe("configured create launch in a real workspace", () => {
+  test("rejects missing Rex client.perform before creating a branch", async () => {
+    const root = await createConfiguredRepository("rex");
+    process.chdir(root);
+    const { calls, runProcess } = rexFixture({
+      "describe client.perform": new Error("unknown method"),
+    });
+    await expect(
+      executeCreate("unsupported-rex", {}, { env: rexEnv, platform: "darwin", runProcess }),
+    ).rejects.toThrow("client.perform");
+    expect((await runCapture(root, ["git", "branch", "--list", "unsupported-rex"])).stdout).toBe(
+      "",
+    );
+    expect(calls.some((cmd) => cmd.includes("call") && cmd.includes("session.create"))).toBe(false);
+  });
   test.each([true, false])(
     "preserves the real worktree when Rex selection fails (configured %s)",
     async (configured) => {
@@ -142,7 +156,9 @@ describe("configured create launch in a real workspace", () => {
       const worktree = JSON.parse(launches[0]!.at(-1)!).initial_windows[0].layout.block.options.cwd;
       const base = configured ? ".arashi/worktrees" : ".worktrees";
       expect(await realpath(worktree)).toBe(await realpath(join(root, base, "rex-test")));
-      expect(calls.filter((cmd) => cmd.includes("client.perform"))).toHaveLength(1);
+      expect(
+        calls.filter((cmd) => cmd.includes("call") && cmd.includes("client.perform")),
+      ).toHaveLength(1);
     },
   );
 

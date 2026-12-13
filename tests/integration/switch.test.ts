@@ -1932,7 +1932,9 @@ describe("switch command integration", () => {
         stdoutIsTTY: false,
       });
       expect(result.launchMode).toBe("rex");
-      const actions = calls.filter((call) => call.includes("client.perform"));
+      const actions = calls.filter(
+        (call) => call.includes("call") && call.includes("client.perform"),
+      );
       expect(actions).toHaveLength(1);
       expect(JSON.parse(actions[0]!.at(-1)!)).toEqual({
         action: "session.select",

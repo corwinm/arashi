@@ -8,7 +8,8 @@ import {
   source,
 } from "../../helpers/rex.ts";
 import { expect, test } from "vitest";
-import { launchSwitchTarget, type SwitchProcessRunner } from "../../../src/lib/switch-launcher.ts";
+import { launchSwitchTarget } from "../../../src/lib/switch-launcher.ts";
+import type { SwitchProcessRunner } from "../../../src/lib/switch-launcher.ts";
 import { resolve } from "node:path";
 import { resolveCreateDefaults } from "../../../src/commands/create.ts";
 import { resolveSwitchResolution } from "../../../src/commands/switch.ts";
@@ -78,7 +79,14 @@ test.each([
   { "session.list_blocks": { blocks: [] } },
   { "session.list_blocks": { blocks: [{ block_id: block }] } },
   { "client.list": { clients: [] } },
+  { "client.list": { clients: [app, { ...app, info: { kind: "cli" } }] } },
   { "client.inspect": { actions: [], client: app } },
+  {
+    "client.inspect": {
+      actions: [{ name: "session.select" }],
+      client: { ...app, info: { kind: "cli" } },
+    },
+  },
   { "client.list": { clients: [{ ...app, connection_state: "lost" }] } },
 ])("fails closed before creation %j", async (overrides) => {
   const deps = fixture(overrides);
@@ -100,6 +108,10 @@ test.each([
   {},
   { performed_by: "other" },
   { performed_by: client, result: false },
+  { performed_by: client, result: { success: false } },
+  { performed_by: client, result: { ok: false } },
+  { performed_by: client, result: { session_id: source } },
+  { performed_by: client, result: { error: "denied" } },
   new Error("timeout"),
 ])("retains session on unconfirmed selection %j", async (result) => {
   const deps = fixture({ "client.perform": result });
@@ -118,12 +130,14 @@ test.each([{}, { session_id: source }, new Error("timeout")])(
     const creates = deps.calls.filter((c) => c.includes("call") && c.includes("session.create"));
     expect(creates).toHaveLength(result instanceof Error ? 2 : 1);
     expect(creates[0]).toEqual(creates.at(-1));
-    expect(deps.calls.flat()).not.toContain("client.perform");
+    expect(
+      deps.calls.some((call) => call.includes("call") && call.includes("client.perform")),
+    ).toBe(false);
   },
 );
 
 test("requires a server with keyed session creation before launching", async () => {
-  const deps = fixture({ describe: {} });
+  const deps = fixture({ "describe session.create": {} });
   await expect(launchSwitchTarget(candidate, options, { env, ...deps })).rejects.toThrow(
     "idempotency_key",
   );
@@ -137,7 +151,9 @@ test("selects only an explicit attached app among multiple apps when owner is ab
     "session.list_blocks": { blocks: [{ block_id: block }] },
   });
   await launchSwitchTarget(candidate, options, { ...deps, env: { ...env, REX_CLIENT: client } });
-  const performed = deps.calls.filter((call) => call.includes("client.perform"));
+  const performed = deps.calls.filter(
+    (call) => call.includes("call") && call.includes("client.perform"),
+  );
   expect(performed).toHaveLength(1);
   expect(JSON.parse(performed[0]!.at(-1)!)).toMatchObject({ client_id: client });
 });
@@ -156,5 +172,30 @@ test("recovers an ambiguous create timeout with one keyed replay and one selecti
   await launchSwitchTarget(candidate, options, { env, runProcess });
   expect(attempts).toHaveLength(2);
   expect(attempts[0]).toEqual(attempts[1]);
-  expect(deps.calls.filter((call) => call.includes("client.perform"))).toHaveLength(1);
+  expect(
+    deps.calls.filter((call) => call.includes("call") && call.includes("client.perform")),
+  ).toHaveLength(1);
+});
+
+test("preserves the new session without selecting when the pane changes owners", async () => {
+  const second = { ...app, client_id: `${client.slice(0, -1)}2` };
+  const before = fixture();
+  const after = fixture({
+    "client.inspect": { actions: [{ name: "session.select" }], client: second },
+    "client.list": { clients: [second] },
+    "session.list_blocks": { blocks: [{ block_id: block, owner: second.client_id }] },
+  });
+  let created = false;
+  const runProcess: SwitchProcessRunner = async (command, context) => {
+    const runner = created ? after : before;
+    if (command.includes("call") && command.includes("session.create")) {
+      created = true;
+    }
+    return runner.runProcess(command, context);
+  };
+  const launch = launchSwitchTarget(candidate, options, { env, runProcess });
+  await expect(launch).rejects.toThrow(destination);
+  await expect(launch).rejects.toThrow("owner changed");
+  expect(after.calls.flat()).not.toContain("client.perform");
+  expect(after.calls.flat()).not.toContain("session.create");
 });

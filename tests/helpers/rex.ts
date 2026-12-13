@@ -18,7 +18,14 @@ export function rexFixture(overrides: Record<string, unknown> = {}) {
       ],
     },
     "client.perform": { performed_by: client },
-    describe: { input_schema: { properties: { idempotency_key: {}, initial_windows: {} } } },
+    "describe client.perform": {
+      input_schema: { properties: { action: {}, args: {}, client_id: {} } },
+      output_schema: { properties: { performed_by: {} } },
+    },
+    "describe session.create": {
+      input_schema: { properties: { idempotency_key: {}, initial_windows: {}, label: {} } },
+      output_schema: { properties: { initial_windows: {}, session_id: {} } },
+    },
     inspect: { session_id: source, windows: [{ layers: [{ blocks: [{ block_id: block }] }] }] },
     "session.create": {
       initial_windows: [
@@ -33,7 +40,7 @@ export function rexFixture(overrides: Record<string, unknown> = {}) {
   const runProcess: SwitchProcessRunner = async (command) => {
     calls.push(command);
     const method = command.includes("describe")
-      ? "describe"
+      ? `describe ${command[4]}`
       : command.find((arg) => arg in responses);
     const value = method ? responses[method] : {};
     if (value instanceof Error) {

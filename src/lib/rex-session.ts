@@ -41,26 +41,46 @@ export async function preflightRexSession(
   source: unknown,
 ): Promise<RexTarget> {
   const target = await verifyRexApp(ctx, block, source);
-  // Do not risk a duplicate launch on servers without keyed creation.
+  // An advertised app action also needs a server capable of dispatching it.
+  await requireMethod(
+    ctx,
+    "session.create",
+    ["idempotency_key", "initial_windows", "label"],
+    ["initial_windows", "session_id"],
+  );
+  await requireMethod(ctx, "client.perform", ["action", "args", "client_id"], ["performed_by"]);
+  return target;
+}
+
+async function requireMethod(
+  ctx: Context,
+  method: string,
+  inputs: string[],
+  outputs: string[],
+): Promise<void> {
   try {
     const description = await request(ctx, [
       "rex",
       "--autostart=false",
       "api",
       "describe",
-      "session.create",
+      method,
       "--json",
     ]);
-    const schema = description.input_schema as { properties?: Record<string, unknown> } | undefined;
-    if (!schema?.properties?.idempotency_key || !schema.properties.initial_windows) {
-      throw new Error("Missing keyed session.create support.");
+    interface Schema {
+      properties?: Record<string, unknown>;
+    }
+    const inputSchema = description.input_schema as Schema | undefined;
+    const outputSchema = description.output_schema as Schema | undefined;
+    if (
+      !inputs.every((key) => inputSchema?.properties?.[key]) ||
+      !outputs.every((key) => outputSchema?.properties?.[key])
+    ) {
+      throw new Error(`Expected inputs ${inputs.join(", ")} and outputs ${outputs.join(", ")}.`);
     }
   } catch (error) {
-    fail(
-      `Rex must support session.create with idempotency_key and initial_windows. ${String(error)}`,
-    );
+    fail(`Cannot verify Rex support for ${method}. ${String(error)}`);
   }
-  return target;
 }
 
 export async function verifyRexApp(
@@ -83,16 +103,15 @@ export async function verifyRexApp(
       fail("Cannot identify the invoking Rex app. Check the pane owner and full REX_CLIENT ID.");
     }
     const { clients } = await request(ctx, [...api, "-s", source, "client.list"]);
+    const attached = Array.isArray(clients)
+      ? clients.filter((entry) => entry?.client_id === client)
+      : [];
     if (
-      !Array.isArray(clients) ||
-      clients.filter(
-        (entry) =>
-          entry?.client_id === client &&
-          entry.info?.kind === "app" &&
-          entry.connection_state !== "lost",
-      ).length !== 1
+      attached.length !== 1 ||
+      attached[0].info?.kind !== "app" ||
+      attached[0].connection_state === "lost"
     ) {
-      fail("The invoking Rex app is not connected to this session.");
+      fail("Cannot uniquely verify the attached Rex app.");
     }
     const inspection = await request(ctx, [
       ...api,
@@ -100,10 +119,16 @@ export async function verifyRexApp(
       JSON.stringify({ client_id: client }),
     ]);
     const app = inspection.client as
-      | { client_id?: unknown; session_ids?: unknown; connection_state?: unknown }
+      | {
+          client_id?: unknown;
+          info?: { kind?: unknown };
+          session_ids?: unknown;
+          connection_state?: unknown;
+        }
       | undefined;
     if (
       app?.client_id !== client ||
+      app.info?.kind !== "app" ||
       app.connection_state === "lost" ||
       !Array.isArray(app.session_ids) ||
       !app.session_ids.includes(source) ||
@@ -142,6 +167,31 @@ async function createSession(
       `Cannot confirm Rex session creation for "${label}". Check Rex sessions before retrying. ${String(error)}`,
     );
   }
+}
+
+function confirmedSelection(
+  reply: Record<string, unknown>,
+  client: string,
+  session: string,
+): boolean {
+  if (reply.performed_by !== client || reply.error) {
+    return false;
+  }
+  // Rex omits result for actions that return null. Never override an explicit failure.
+  const { result } = reply;
+  if (result === undefined || result === null || result === true) {
+    return true;
+  }
+  if (typeof result !== "object" || Array.isArray(result)) {
+    return false;
+  }
+  const details = result as Record<string, unknown>;
+  return (
+    !details.error &&
+    (!("success" in details) || details.success === true) &&
+    (!("ok" in details) || details.ok === true) &&
+    (!("session_id" in details) || details.session_id === session)
+  );
 }
 
 export async function launchRexSession(
@@ -189,7 +239,7 @@ export async function launchRexSession(
         client_id: target.client,
       }),
     ]);
-    if (reply.performed_by !== target.client || reply.result === false || reply.error) {
+    if (!confirmedSelection(reply, target.client, id)) {
       throw new Error("Missing Rex app acknowledgement.");
     }
   } catch (error) {
