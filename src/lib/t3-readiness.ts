@@ -1,11 +1,7 @@
 import { open, realpath } from "node:fs/promises";
-import {
-  T3_SESSION_SCOPES as scopes,
-  t3WireText as text,
-  t3WireTimestamp as timestamp,
-} from "./t3-wire.ts";
+import { grantsT3Access, t3WireText as text, t3WireTimestamp as timestamp } from "./t3-wire.ts";
 import { isAbsolute } from "node:path";
-import { projectUsesWorkspace } from "./t3-handoff.ts";
+import { projectUsesWorkspace, verifyT3Root } from "./t3-handoff.ts";
 import { constants } from "node:fs";
 import {
   discoverT3Environment,
@@ -68,6 +64,7 @@ export const T3_READINESS_REASONS = {
   T3_CHECK_UNKNOWN: "prerequisite_unverified",
   T3_AUTHENTICATION_VERIFIED: "administrative_read_verified",
   T3_CATALOG_VERIFIED: "catalog_read_verified",
+  T3_WORKSPACE_UNVERIFIED: "workspace_unverified",
   T3_PROJECT_VERIFIED: "existing_project_verified",
   T3_EFFECTIVE_SELECTION_VERIFIED: "effective_selection_resolved",
   T3_PROVIDER_STATE_UNKNOWN: "provider_prerequisites_unknown",
@@ -371,9 +368,7 @@ export async function collectT3AuthenticatedReadFoundation(
         session.authenticated !== true ||
         !validAuthDescriptor(session.auth) ||
         session.sessionMethod !== "bearer-access-token" ||
-        !Array.isArray(session.scopes) ||
-        !session.scopes.every((scope) => typeof scope === "string" && scopes.includes(scope)) ||
-        !session.scopes.includes("orchestration:read") ||
+        !grantsT3Access(session, false) ||
         (Object.hasOwn(session, "expiresAt") && !timestamp(session.expiresAt))
       )
         readFailure("T3_AUTH_FAILED");
@@ -400,6 +395,9 @@ export async function collectT3AuthenticatedReadFoundation(
       observeRead(preview, "catalog", "verified", "T3_CATALOG_VERIFIED");
       let project: ProjectDefaults | undefined;
       if (identity.context.checkout) {
+        await runT3Read(control, () =>
+          verifyT3Root(config.scratchWorkspaceRoot, identity.context.checkout!),
+        );
         const shell = await request("/api/orchestration/shell");
         if (
           !Number.isSafeInteger(shell.snapshotSequence) ||

@@ -35,3 +35,19 @@ export const t3WireTimestamp = (value: unknown): value is string => {
     new Date(time).toISOString() === (value.includes(".") ? value : value.replace("Z", ".000Z"))
   );
 };
+
+/** Protocol 2 permissions override legacy scopes, even when explicitly empty. */
+export function grantsT3Access(session: Record<string, unknown>, operate: boolean): boolean {
+  if (
+    !Array.isArray(session.scopes) ||
+    !session.scopes.every((scope) => typeof scope === "string" && T3_SESSION_SCOPES.includes(scope))
+  )
+    return false;
+  const grants = Object.hasOwn(session, "permissions") ? session.permissions : session.scopes;
+  return (
+    Array.isArray(grants) &&
+    grants.every(t3WireText) &&
+    grants.includes("orchestration:read") &&
+    (!operate || grants.includes("orchestration:operate"))
+  );
+}

@@ -1,7 +1,11 @@
 import { T3HandoffError } from "./t3-error.ts";
-import { projectUsesWorkspace, type T3HandoffReceipt } from "./t3-handoff.ts";
+import { projectUsesWorkspace, verifyT3Root, type T3HandoffReceipt } from "./t3-handoff.ts";
 import {
   readT3HandoffState,
+  identifier,
+  receiptModel,
+  receiptOptionId,
+  sessionModeOption,
   record,
   records,
   resolveT3Selection,
@@ -86,6 +90,7 @@ export async function launchT3Task(
     const detail = await request("/api/orchestration/threads/" + ids.threadId);
     verifyProjection(detail, receipt);
   } else {
+    await verifyT3Root(config.scratchWorkspaceRoot, receipt.workspacePath);
     const pinned = receipt.selection;
     const selection = resolveT3Selection(
       config,
@@ -108,15 +113,48 @@ export async function launchT3Task(
         "T3_OPTIONS_UNSUPPORTED",
         "The saved T3 model or options changed. Reconcile this intent.",
       );
-    receipt.selection = pinned ?? selection;
-    const modes = records(config.providers).find(
-      (p) => p.instanceId === selection.instanceId,
-    )?.supportedRuntimeModes;
-    if (modes !== undefined && (!Array.isArray(modes) || !modes.includes(receipt.permission)))
+    const provider = records(config.providers).find((p) => p.instanceId === selection.instanceId)!;
+    const modes = provider.supportedRuntimeModes;
+    const ceiling = record(record(config.managedPolicy).limits).maxRuntimeMode;
+    const ranks: unknown[] = ["approval-required", "auto-accept-edits", "auto", "full-access"];
+    if (
+      (modes !== undefined && (!Array.isArray(modes) || !modes.includes(receipt.permission))) ||
+      (ceiling !== undefined && ranks.indexOf(ceiling) < ranks.indexOf(receipt.permission))
+    )
       throw new T3HandoffError(
         "T3_OPTIONS_UNSUPPORTED",
-        "The selected T3 provider does not support the requested permission.",
+        "The T3 provider or managed policy does not allow the requested permission.",
       );
+
+    // An agent's own mode can bypass T3 runtime approvals. Check every model
+    // on the instance, including the synthetic ACP session mode identifier.
+    const agentModes = new Set([sessionModeOption]);
+    for (const model of records(provider.models)) {
+      for (const descriptor of records(record(model.capabilities).optionDescriptors)) {
+        if (descriptor.role === "mode") agentModes.add(descriptor.id as string);
+      }
+    }
+    if (
+      receipt.permission !== "full-access" &&
+      selection.options.some((option) => agentModes.has(option.id))
+    )
+      throw new T3HandoffError(
+        "T3_OPTIONS_UNSUPPORTED",
+        "The selected provider mode can bypass approvals. Choose a model without a session mode override.",
+      );
+    if (
+      !receiptModel(selection.model) ||
+      selection.options.some(
+        (option) =>
+          !receiptOptionId(option.id) ||
+          (typeof option.value !== "boolean" && !identifier(option.value)),
+      )
+    )
+      throw new T3HandoffError(
+        "T3_OPTIONS_UNSUPPORTED",
+        "The selected T3 model or options cannot be safely recorded for recovery.",
+      );
+    receipt.selection = pinned ?? selection;
     await save("selection");
     if (!project) {
       preparation.project = "requesting";

@@ -14,6 +14,8 @@ import {
 } from "./switch-t3-handoff.ts";
 import {
   nativeChildEnvironment,
+  receiptModel,
+  receiptOptionId,
   identifier,
   record,
   records,
@@ -52,6 +54,20 @@ export const projectUsesWorkspace = async (
     );
   }
 };
+
+/** T3 redirects root launches at its managed scratch root into a new folder. */
+export async function verifyT3Root(scratch: unknown, workspace: string) {
+  if (scratch === undefined) return;
+  if (
+    typeof scratch !== "string" ||
+    !isAbsolute(scratch) ||
+    (await projectUsesWorkspace(scratch, workspace))
+  )
+    throw new T3HandoffError(
+      "T3_WORKSPACE_UNVERIFIED",
+      "Cannot guarantee an exact checkout at the T3 scratch root. Select a separate Git checkout.",
+    );
+}
 
 export const T3_PERMISSION_MODES = [
   "approval-required",
@@ -456,14 +472,11 @@ const isT3HandoffReceipt = (value: unknown): value is T3HandoffReceipt => {
         ))) &&
     (receipt.selection === undefined ||
       (identifier(objectValue(receipt.selection).instanceId) !== null &&
-        typeof objectValue(receipt.selection).model === "string" &&
-        /^[a-zA-Z0-9][a-zA-Z0-9_.:/+-]{0,199}$/u.test(
-          objectValue(receipt.selection).model as string,
-        ) &&
+        receiptModel(objectValue(receipt.selection).model) &&
         Array.isArray(objectValue(receipt.selection).options) &&
         records(objectValue(receipt.selection).options).every(
           (option) =>
-            identifier(option.id) !== null &&
+            receiptOptionId(option.id) &&
             (typeof option.value === "boolean" || identifier(option.value) !== null),
         ))) &&
     typeof receipt.branch === "string" &&
@@ -563,7 +576,7 @@ export const readReceipt = async (path: string): Promise<T3HandoffReceipt | null
       dispatch: { status: receipt.dispatch.status },
       ui: { mode: "none", kind: "none", exactThread: false, status: "skipped" },
       retry: {
-        safe: receipt.version === 2 && receipt.retry.safe,
+        safe: receipt.version === 2 && receipt.adapterVersion === "2" && receipt.retry.safe,
         guidance:
           "Reconcile the saved identifiers and submission phase before retrying. Legacy receipts require manual reconciliation.",
       },
@@ -821,7 +834,9 @@ export const dispatchT3Handoff = async (input: {
           safe,
           guidance: safe
             ? "Fix the problem and reuse this workspace with the same intent; saved project/thread identifiers are reconciled before continuing."
-            : "Reconcile the recorded thread and message. A retry can confirm acceptance but will never resubmit an uncertain task.",
+            : receipt.native!.phase === "preparing"
+              ? "Reconcile the saved project ID and checkout. A retry may start the task once T3 confirms that project."
+              : "Reconcile the recorded thread and message. A retry can confirm acceptance but will never resubmit an uncertain task.",
         };
         receipt.error = { code: failure.code, message: failure.message };
         await save();

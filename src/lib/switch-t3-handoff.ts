@@ -17,7 +17,13 @@ import type {
   T3HandoffRequest,
   T3HandoffResult,
 } from "./t3-handoff.ts";
-import { identifier, nativeChildEnvironment, record, withVerifiedT3Session } from "./t3-native.ts";
+import {
+  identifier,
+  receiptOptionId,
+  nativeChildEnvironment,
+  record,
+  withVerifiedT3Session,
+} from "./t3-native.ts";
 import type { T3NativeEnvironment } from "./t3-native.ts";
 import { randomUUID } from "node:crypto";
 import { validateT3Settings, type T3Settings } from "./t3-settings.ts";
@@ -243,9 +249,11 @@ function projectReceipt(receipt: SwitchReceipt): SwitchReceipt {
     receiptPath: receipt.receiptPath,
     retry: {
       guidance:
-        receipt.status === "succeeded"
-          ? "Task accepted. Manually select the reported project/thread in the connected T3 client; no host UI opened."
-          : "Reconcile saved project/thread/message IDs in the original environment. Retry this exact path and intent with the same prompt; never choose a new intent to bypass uncertainty.",
+        receipt.adapterVersion === "1"
+          ? "Reconcile this legacy T3 receipt manually. Automatic retry is blocked."
+          : receipt.status === "succeeded"
+            ? "Task accepted. Manually select the reported project/thread in the connected T3 client; no host UI opened."
+            : "Reconcile saved project/thread/message IDs in the original environment. Retry this exact path and intent with the same prompt; never choose a new intent to bypass uncertainty.",
       safe: false,
     },
     preparation: { project: receipt.preparation.project, thread: receipt.preparation.thread },
@@ -357,7 +365,7 @@ async function switchReceipts(
         !value!.selection.options.every(
           (option) =>
             option &&
-            identifier(option.id) &&
+            receiptOptionId(option.id) &&
             (typeof option.value === "string" ||
               typeof option.value === "boolean" ||
               (typeof option.value === "number" && Number.isFinite(option.value))),

@@ -157,7 +157,7 @@ export function acceptedHandoff(
 ): T3HandoffResult {
   return {
     adapter: "native",
-    adapterVersion: "1",
+    adapterVersion: "2",
     status: "succeeded",
     workspacePath: path,
     permission,

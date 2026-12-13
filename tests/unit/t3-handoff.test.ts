@@ -359,7 +359,7 @@ describe("native T3 receipt protection", () => {
     const fixture = await handoffFixture();
     fixture.fail("project.create");
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
-      result: { retry: { safe: false } },
+      result: { retry: { safe: false, guidance: expect.stringContaining("may start the task") } },
     });
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
       code: "T3_PREPARATION_UNCERTAIN",
@@ -711,16 +711,81 @@ describe("protocol 2 launch boundary", () => {
       expect(f.commands).toEqual([]);
     },
   );
+  test.each(["new", "existing", "alias"])("blocks the managed scratch root (%s)", async (kind) => {
+    const f = await handoffFixture();
+    const root = f.input.workspacePath;
+    if (kind !== "new") f.projects.push({ id: "exact", workspaceRoot: root, deletedAt: null });
+    const scratchWorkspaceRoot = kind === "alias" ? root + "-alias" : root;
+    if (kind === "alias") await symlink(root, scratchWorkspaceRoot, "junction");
+    f.input.dependencies.getConfig = async () => ({ ...nativeConfig(), scratchWorkspaceRoot });
+    await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+      code: "T3_WORKSPACE_UNVERIFIED",
+    });
+    expect(f.commands).toEqual([]);
+  });
+  test.each(
+    [[], ["orchestration:read"], ["orchestration:read", "orchestration:operate", false], null].map(
+      (permissions) => ({ permissions }),
+    ),
+  )("honors authoritative permissions $permissions", async ({ permissions }) => {
+    const f = await handoffFixture();
+    const original = f.input.dependencies.fetch!;
+    f.input.dependencies.fetch = (async (url, init) =>
+      String(url).endsWith("/session")
+        ? Response.json({
+            authenticated: true,
+            sessionMethod: "bearer-access-token",
+            scopes: ["orchestration:read", "orchestration:operate"],
+            permissions,
+          })
+        : original(url, init)) as typeof fetch;
+    await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({ code: "T3_AUTH_FAILED" });
+    expect(f.commands).toEqual([]);
+  });
+  test.each(["ceiling", "role", "synthetic", "unsafe model", "unsafe option"])(
+    "rejects %s before project mutation",
+    async (kind) => {
+      const f = await handoffFixture();
+      const config = nativeConfig();
+      const model = config.providers[0]!.models[0]!;
+      const descriptor = model.capabilities.optionDescriptors[0]!;
+      if (kind === "ceiling")
+        Object.assign(config, { managedPolicy: { limits: { maxRuntimeMode: "auto" } } });
+      else f.input.request.permission = "approval-required";
+      if (kind === "role") Object.assign(descriptor, { role: "mode" });
+      if (kind === "synthetic") descriptor.id = "_t3/session-mode";
+      if (kind === "unsafe model") model.slug = "not a slug";
+      if (kind === "unsafe option") descriptor.id = "bad id";
+      f.input.dependencies.getConfig = async () => config;
+      await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+        code: "T3_OPTIONS_UNSUPPORTED",
+      });
+      expect(f.commands).toEqual([]);
+    },
+  );
+  test("full-access mode selection survives receipt reload", async () => {
+    const f = await handoffFixture();
+    const config = nativeConfig();
+    config.providers[0]!.models[0]!.capabilities.optionDescriptors[0]!.id = "_t3/session-mode";
+    f.input.dependencies.getConfig = async () => config;
+    await dispatchT3Handoff(f.input);
+    await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+      code: "T3_DUPLICATE_HANDOFF_BLOCKED",
+    });
+    expect(f.commands).toHaveLength(2);
+  });
   test("a protocol 1 native receipt cannot be upgraded into a new launch", async () => {
     const f = await handoffFixture();
     const result = await dispatchT3Handoff(f.input);
     const saved = JSON.parse(await readFile(result.receiptPath!, "utf8"));
     saved.adapterVersion = "1";
+    saved.retry.safe = true;
     delete saved.preparation;
     saved.native.phase = "preparing";
     saved.status = saved.dispatch.status = "failed";
     await writeFile(result.receiptPath!, JSON.stringify(saved));
     await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+      result: { retry: { safe: false } },
       code: "T3_DUPLICATE_HANDOFF_BLOCKED",
     });
     expect(f.commands).toHaveLength(2);

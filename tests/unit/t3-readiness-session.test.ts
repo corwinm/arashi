@@ -662,10 +662,23 @@ describe("Task4.4 authenticated read foundation", () => {
         expect((await f.effects()).filter((e) => e.kind === "session")).toEqual([]);
       }),
   );
+  test("authenticated doctor blocks a managed scratch checkout", async () =>
+    readCase(true, async (f, p, shape) => {
+      await f.configureReadFoundation({
+        ...shape,
+        catalog: { ...shape.catalog, scratchWorkspaceRoot: f.repo },
+      });
+      const r = await readFoundation(p, true, f);
+      expect(r.failure?.code).toBe("T3_WORKSPACE_UNVERIFIED");
+      expect(r.cleanup.status).toBe("verified");
+    }));
   test.each([
     ["unauthenticated", { authenticated: false }],
     ["array authenticated", { authenticated: [true] }],
     ["missing scopes", { scopes: undefined }],
+    ["empty permissions", { permissions: [] }],
+    ["invalid permissions", { permissions: null }],
+    ["missing read permission", { permissions: ["orchestration:operate"] }],
     ["missing read", { scopes: ["orchestration:operate"] }],
     ["scalar scopes", { scopes: "orchestration:read" }],
     ["scope object", { scopes: [{}] }],

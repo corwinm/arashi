@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import {
   T3_SESSION_SCOPES,
+  grantsT3Access,
   t3WireText as sessionListString,
   t3WireTimestamp as sessionListTimestamp,
 } from "./t3-wire.ts";
@@ -21,6 +22,11 @@ export const records = (value: unknown): JsonObject[] =>
   Array.isArray(value) ? value.map(record) : [];
 export const identifier = (value: unknown): string | null =>
   typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/u.test(value) ? value : null;
+
+export const sessionModeOption = "_t3/session-mode";
+export const receiptOptionId = (id: unknown) => id === sessionModeOption || identifier(id) !== null;
+export const receiptModel = (value: unknown) =>
+  typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:/+-]{0,199}$/u.test(value);
 
 export interface T3Selection {
   instanceId: string;
@@ -691,6 +697,7 @@ async function ownedT3SessionLifecycle<T>(
         failure = error;
         const codes = [
           "T3_AUTH_FAILED",
+          "T3_WORKSPACE_UNVERIFIED",
           "T3_AUTH_UNSUPPORTED",
           "T3_HTTP_FAILED",
           "T3_UNREACHABLE",
@@ -1114,9 +1121,7 @@ export async function readT3HandoffState(
   if (
     session.authenticated !== true ||
     session.sessionMethod !== "bearer-access-token" ||
-    !["orchestration:read", "orchestration:operate"].every(
-      (scope) => Array.isArray(session.scopes) && session.scopes.includes(scope),
-    )
+    !grantsT3Access(session, true)
   )
     fail("T3_AUTH_FAILED", "The official T3 session lacks handoff capabilities.");
   const config = await (dependencies.getConfig ?? readT3Config)(environment.origin, token, request);
