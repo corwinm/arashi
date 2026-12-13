@@ -46,7 +46,7 @@ afterEach(async () => {
 async function unresolved(stage: "preparing" | "submitting") {
   f.input.switch!.intentId = "old-intent";
   f.input.request.permission = "approval-required";
-  f.fail(stage === "preparing" ? "thread.create" : "thread.turn.start", "before", false);
+  f.fail(stage === "preparing" ? "project.create" : "orchestration.launchThread", "before", false);
   await expect(dispatchT3Handoff(f.input)).rejects.toBeInstanceOf(T3HandoffError);
   const receipt = await f.receipt();
   const bytes = await readFile(await f.path());

@@ -162,7 +162,7 @@ export function acceptedHandoff(
     workspacePath: path,
     permission,
     promptDigest: "0".repeat(64),
-    environment: { id: "environment-1", serverVersion: "0.0.43" },
+    environment: { id: "environment-1", serverVersion: "0.1.15" },
     project: { id: "project-1", title: null, created: false },
     thread: { id: "thread-1", title: null },
     native: {

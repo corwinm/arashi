@@ -7,13 +7,13 @@ import {
 import { checkT3Read, runT3Read, t3Now, t3ReadError, type T3ReadControls } from "./t3-operation.ts";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { T3HandoffError } from "./t3-error.ts";
 import type { T3ProcessResult } from "./t3-handoff.ts";
 import type { T3Settings } from "./t3-settings.ts";
 
 // Stable releases are checked against the negotiated wire protocol/capabilities.
-export const T3_NATIVE_MIN_VERSION = "0.0.43";
+export const T3_NATIVE_MIN_VERSION = "0.1.15";
 export type JsonObject = Record<string, unknown>;
 export const record = (value: unknown): JsonObject =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {};
@@ -45,6 +45,7 @@ export interface T3NativeDependencies {
   ) => Promise<T3ProcessResult>;
   fetch?: typeof fetch;
   readRuntime?: (path: string) => Promise<string>;
+  launchThread?: (payload: JsonObject) => Promise<JsonObject>;
   getConfig?: (
     origin: string,
     token: string,
@@ -119,6 +120,17 @@ const runReadProcess: NonNullable<T3NativeDependencies["runProcess"]> = (command
     if (options.signal?.aborted) stop();
   });
 
+export const T3_PROTOCOL = 2;
+export function versionGuidance(version: unknown, server?: string): string {
+  const detected =
+    typeof version === "string" && /^\d{1,16}\.\d{1,16}\.\d{1,16}$/u.test(version)
+      ? version
+      : "malformed or prerelease";
+  const pair =
+    server === undefined ? `T3 version ${detected}` : `T3 CLI ${detected} and server ${server}`;
+  return `Detected ${pair}. Upgrade the CLI and server to matching stable releases >=${T3_NATIVE_MIN_VERSION} with orchestration protocol ${T3_PROTOCOL}.`;
+}
+
 export function verifyT3Version(version: unknown): asserts version is string {
   const components =
     typeof version === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(version)
@@ -131,19 +143,27 @@ export function verifyT3Version(version: unknown): asserts version is string {
     components.some((value) => !Number.isSafeInteger(value)) ||
     (difference !== -1 && components[difference]! < minimum[difference]!)
   ) {
-    fail(
-      "T3_VERSION_UNSUPPORTED",
-      `Native T3 handoff requires a stable official T3 release ${T3_NATIVE_MIN_VERSION} or later, matching CLI/server versions, and orchestration protocol 1. Nightly/prerelease builds are unsupported.`,
-    );
+    const detectedVersion =
+      components.length === 3 && components.every(Number.isSafeInteger)
+        ? components.join(".")
+        : undefined;
+    throw new T3HandoffError("T3_VERSION_UNSUPPORTED", versionGuidance(detectedVersion), {
+      detectedVersion,
+    });
   }
 }
 
+export function protocolGuidance(value: unknown): string {
+  const detected = Number.isSafeInteger(value)
+    ? String(value)
+    : value === undefined
+      ? "missing"
+      : "malformed";
+  return `Detected T3 orchestration protocol: ${detected}. Supported protocol: ${T3_PROTOCOL}. Upgrade the CLI and server to matching stable versions >=${T3_NATIVE_MIN_VERSION} or select a compatible environment.`;
+}
 export function verifyT3Protocol(descriptor: JsonObject): void {
-  if (descriptor.orchestrationProtocolVersion !== 1)
-    fail(
-      "T3_PROTOCOL_UNSUPPORTED",
-      "Native T3 handoff requires orchestration protocol 1. Update Arashi or select a compatible T3 release.",
-    );
+  if (descriptor.orchestrationProtocolVersion !== T3_PROTOCOL)
+    fail("T3_PROTOCOL_UNSUPPORTED", protocolGuidance(descriptor.orchestrationProtocolVersion));
 }
 
 export async function discoverT3Environment(
@@ -231,62 +251,52 @@ export function t3Http(
         headers: {
           ...(token ? { authorization: `Bearer ${token}` } : {}),
           "content-type": "application/json",
+          ...(path.startsWith("/api/orchestration/")
+            ? { "x-t3-orchestration-protocol": String(T3_PROTOCOL) }
+            : {}),
         },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
         signal,
         redirect: "error",
       });
-      if (dependencies.readiness) {
-        if (!response.ok || response.redirected) {
-          void response.body?.cancel().catch(() => {});
-          return fail(
-            response.status === 401 || response.status === 403
-              ? "T3_AUTH_FAILED"
-              : "T3_HTTP_FAILED",
-            "T3 rejected the bounded request.",
-          );
-        }
-        const reader = response.body?.getReader();
-        if (!reader) return fail("T3_RESPONSE_INVALID", "T3 returned an incompatible response.");
-        const cancel = () => {
-          void reader.cancel().catch(() => {});
-        };
-        signal.addEventListener("abort", cancel, { once: true });
-        if (signal.aborted) cancel();
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        try {
-          while (true) {
-            const part = await reader.read();
-            if (signal.aborted) throw signal.reason;
-            if (part.done) break;
-            size += part.value.byteLength;
-            if (size > 1024 * 1024)
-              return fail("T3_RESPONSE_INVALID", "T3 returned an oversized response.");
-            chunks.push(part.value);
-          }
-          const body = record(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-          if (!Object.keys(body).length)
-            return fail("T3_RESPONSE_INVALID", "T3 returned an incompatible response.");
-          return body;
-        } catch (error) {
-          cancel();
-          if (error instanceof T3HandoffError) throw error;
-          return fail("T3_RESPONSE_INVALID", "T3 returned an incompatible response.");
-        } finally {
-          signal.removeEventListener("abort", cancel);
-          reader.releaseLock();
-        }
-      }
-      if (!response.ok)
+      if (!response.ok || response.redirected) {
+        void response.body?.cancel().catch(() => {});
         return fail(
           response.status === 401 || response.status === 403 ? "T3_AUTH_FAILED" : "T3_HTTP_FAILED",
-          "T3 rejected the request. Verify the selected environment, authentication, and supported version.",
+          "T3 rejected the bounded request.",
         );
-      const body = record(await response.json());
-      if (Object.keys(body).length === 0)
+      }
+      const reader = response.body?.getReader();
+      if (!reader) return fail("T3_RESPONSE_INVALID", "T3 returned an incompatible response.");
+      const cancel = () => {
+        void reader.cancel().catch(() => {});
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      if (signal.aborted) cancel();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        while (true) {
+          const part = await reader.read();
+          if (signal.aborted) throw signal.reason;
+          if (part.done) break;
+          size += part.value.byteLength;
+          if (size > (dependencies.readiness ? 1 : 16) * 1024 * 1024)
+            return fail("T3_RESPONSE_INVALID", "T3 returned an oversized response.");
+          chunks.push(part.value);
+        }
+        const body = record(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        if (!Object.keys(body).length)
+          return fail("T3_RESPONSE_INVALID", "T3 returned an incompatible response.");
+        return body;
+      } catch (error) {
+        cancel();
+        if (error instanceof T3HandoffError) throw error;
         return fail("T3_RESPONSE_INVALID", "T3 returned an incompatible response.");
-      return body;
+      } finally {
+        signal.removeEventListener("abort", cancel);
+        reader.releaseLock();
+      }
     };
     try {
       return dependencies.readiness
@@ -303,22 +313,31 @@ export function t3Http(
   };
 }
 
-/** Only one read-only RPC: official catalog/settings are not exposed over HTTP. */
 export async function readT3Config(
   origin: string,
-  token: string,
+  _token: string,
   request: ReturnType<typeof t3Http>,
-  options: { boundedRead?: boolean; readiness?: T3ReadControls } = {},
+  options: { readiness?: T3ReadControls } = {},
+): Promise<JsonObject> {
+  return t3Rpc(origin, request, "server.getConfig", {}, options);
+}
+
+export async function t3Rpc(
+  origin: string,
+  request: ReturnType<typeof t3Http>,
+  tag: "server.getConfig" | "orchestration.launchThread",
+  payload: JsonObject,
+  options: { readiness?: T3ReadControls } = {},
 ): Promise<JsonObject> {
   const ticket = await request("/api/auth/websocket-ticket", {});
   if (!identifier(ticket.ticket))
     return fail("T3_RESPONSE_INVALID", "T3 omitted its WebSocket ticket.");
   const url = new URL("/ws", origin);
   url.protocol = "ws:";
-  url.searchParams.set("orchestrationProtocol", "1");
+  url.searchParams.set("orchestrationProtocol", String(T3_PROTOCOL));
   url.searchParams.set("wsTicket", ticket.ticket as string);
   const socketRead = (signal?: AbortSignal) =>
-    new Promise<JsonObject>((resolveConfig, reject) => {
+    new Promise<JsonObject>((resolveRpc, reject) => {
       const socket = new WebSocket(url);
       const handlers: [string, EventListener][] = [];
       const listen = (name: string, listener: EventListener) => {
@@ -328,7 +347,7 @@ export async function readT3Config(
       let closeGrace: ReturnType<typeof setTimeout> | undefined;
       const force = () => {
         // Bun WebSocket.terminate is supported and hard-closes a peer that does
-        // not acknowledge the close handshake. Ordinary transport is untouched.
+        // not acknowledge the close handshake.
         const terminable = socket as WebSocket & { terminate?: () => void };
         terminable.terminate?.();
       };
@@ -347,64 +366,62 @@ export async function readT3Config(
         clearTimeout(timer);
         if (closeGrace !== undefined) clearTimeout(closeGrace);
         signal?.removeEventListener("abort", abort);
-        if (options.boundedRead) {
-          for (const [name, handler] of handlers) socket.removeEventListener(name, handler);
-        }
-        if (value) resolveConfig(value);
+        for (const [name, handler] of handlers) socket.removeEventListener(name, handler);
+        if (value) resolveRpc(value);
         else
           reject(
             error instanceof T3HandoffError
               ? error
               : new T3HandoffError(
-                  "T3_CATALOG_UNAVAILABLE",
-                  "T3's official catalog RPC is unavailable or incompatible.",
+                  tag === "server.getConfig" ? "T3_CATALOG_UNAVAILABLE" : "T3_DISPATCH_UNCERTAIN",
+                  tag === "server.getConfig"
+                    ? "T3's official catalog RPC is unavailable or incompatible."
+                    : "T3 launch acknowledgement unavailable. Reconcile the saved thread and message before retrying.",
                 ),
           );
       };
       const finish = (value?: JsonObject) => {
         if (settled || closing) return;
-        if (options.boundedRead) {
-          closing = true;
-          pending = value;
-          socket.close();
-          // The existing socket deadline includes the close handshake. Never
-          // return a successful read before observing close, or extend its bound.
-          if (socket.readyState === WebSocket.CLOSED) complete(pending);
-          else
-            closeGrace = setTimeout(() => {
-              force();
-              complete();
-            }, 100);
-        } else {
-          socket.close();
-          complete(value);
-        }
+        closing = true;
+        pending = value;
+        socket.close();
+        // The existing socket deadline includes the close handshake. Never
+        // return a successful read before observing close, or extend its bound.
+        if (settled) return;
+        if (socket.readyState === WebSocket.CLOSED) complete(pending);
+        else
+          closeGrace = setTimeout(() => {
+            force();
+            complete();
+          }, 100);
       };
       const timer = setTimeout(() => {
         socket.close();
-        if (options.boundedRead) force();
+        force();
         complete();
       }, 15_000);
-      listen("open", () =>
-        socket.send(
-          JSON.stringify({
-            _tag: "Request",
-            id: "1",
-            tag: "server.getConfig",
-            payload: {},
-            headers: [],
-          }),
-        ),
-      );
+      listen("open", () => {
+        try {
+          socket.send(
+            JSON.stringify({
+              _tag: "Request",
+              id: "1",
+              tag,
+              payload,
+              headers: [],
+            }),
+          );
+        } catch {
+          finish();
+        }
+      });
       listen("message", (rawEvent) => {
         const event = rawEvent as MessageEvent;
         try {
           if (settled || closing) return;
-          if (options.boundedRead) {
-            if (typeof event.data !== "string") return finish();
-            bytes += Buffer.byteLength(event.data, "utf8");
-            if (bytes > 1024 * 1024) return finish();
-          }
+          if (typeof event.data !== "string") return finish();
+          bytes += Buffer.byteLength(event.data, "utf8");
+          if (bytes > (options.readiness ? 1 : 16) * 1024 * 1024) return finish();
           const decoded = JSON.parse(String(event.data));
           for (const value of Array.isArray(decoded) ? decoded : [decoded]) {
             const message = record(value);
@@ -412,23 +429,18 @@ export async function readT3Config(
               socket.send(JSON.stringify({ _tag: "Pong" }));
               continue;
             }
-            if (options.boundedRead && (message._tag !== "Exit" || message.requestId !== "1"))
-              return finish();
-            if (message._tag !== "Exit" || String(message.requestId) !== "1") continue;
+            if (message._tag !== "Exit" || message.requestId !== "1") return finish();
+
             const exit = record(message.exit);
-            const config = record(exit.value);
-            finish(
-              exit._tag === "Success" && (!options.boundedRead || Object.keys(config).length > 0)
-                ? config
-                : undefined,
-            );
+            const result = record(exit.value);
+            finish(exit._tag === "Success" && Object.keys(result).length > 0 ? result : undefined);
           }
         } catch {
           finish();
         }
       });
       listen("error", () => finish());
-      listen("close", () => (options.boundedRead ? complete(pending) : finish()));
+      listen("close", () => complete(pending));
       signal?.addEventListener("abort", abort, { once: true });
       if (signal?.aborted) abort();
     });
@@ -754,14 +766,13 @@ export async function withT3Session<T>(
   return outcome!;
 }
 
-// Readiness-only wire admission. Ordinary dispatch retains its compatibility
-// policy. Validate consumed scalars without retaining extensions or classifying
+// Validate consumed scalars without retaining extensions or classifying
 // freshness; checkedAt's time interpretation belongs to the later state gate.
 const object = (v: unknown): v is JsonObject => !!v && typeof v === "object" && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.trim() === v;
 const optionalBoolean = (v: JsonObject, key: string) =>
   !Object.hasOwn(v, key) || typeof v[key] === "boolean";
-function admitReadinessCatalog(config: JsonObject, project?: JsonObject): void {
+function admitT3Catalog(config: JsonObject, project?: JsonObject): void {
   const reject = () => fail("T3_CATALOG_INVALID", "T3 returned an incompatible selection catalog.");
   const scalar = (v: unknown) => text(v) || typeof v === "boolean";
   const selection = (v: unknown) => {
@@ -876,7 +887,7 @@ export function resolveT3Selection(
     }) => void;
   } = {},
 ): T3Selection {
-  if (policy.readiness) admitReadinessCatalog(config, project);
+  if (policy.readiness) admitT3Catalog(config, project);
   const providers = records(config.providers).filter(
     (provider) =>
       provider.enabled === true &&
@@ -1036,10 +1047,7 @@ export async function preflightT3Native(
   verifyT3Version(descriptor.serverVersion);
   verifyT3Protocol(descriptor);
   if (cliVersion !== descriptor.serverVersion)
-    return fail(
-      "T3_VERSION_MISMATCH",
-      "The official T3 CLI and selected server versions differ. Install the matching CLI or select the matching environment with --t3-cli / --t3-base-dir.",
-    );
+    return fail("T3_VERSION_MISMATCH", versionGuidance(cliVersion, descriptor.serverVersion));
   const environmentId = identifier(descriptor.environmentId);
   if (
     !environmentId ||
@@ -1064,36 +1072,81 @@ export async function preflightT3Native(
     cwd,
     dependencies,
     async (request, token) => {
-      const config = await (dependencies.getConfig ?? readT3Config)(
-        discovered.origin,
-        token,
-        request,
-      );
-      if (
-        !Array.isArray(record(config.auth).sessionMethods) ||
-        !(record(config.auth).sessionMethods as unknown[]).includes("bearer-access-token")
-      )
-        return fail("T3_AUTH_UNSUPPORTED", "T3 does not advertise bearer session authentication.");
-      if (!Array.isArray(config.providers))
-        return fail(
-          "T3_CATALOG_INVALID",
-          "T3 did not return a compatible provider catalog. Update Arashi or select a compatible T3 release.",
-        );
-      const session = await request("/api/auth/session");
-      if (
-        session.authenticated !== true ||
-        !["orchestration:read", "orchestration:operate"].every(
-          (scope) => Array.isArray(session.scopes) && session.scopes.includes(scope),
-        )
-      )
-        return fail("T3_AUTH_FAILED", "The official T3 session lacks handoff capabilities.");
-      const snapshot = await request("/api/orchestration/snapshot");
-      if (!Array.isArray(snapshot.projects) || !Array.isArray(snapshot.threads))
-        return fail("T3_RESPONSE_INVALID", "T3 orchestration snapshot is incompatible.");
-      // Resolve selection only once the exact post-move project is known. Its
-      // defaults may select a different instance than the server catalog defaults.
+      const { config } = await readT3HandoffState(environment, dependencies, request, token);
       return config;
     },
   );
   return environment;
+}
+
+/** Recheck the pinned public identity before either command issues a dispatch session. */
+export async function withVerifiedT3Session<T>(
+  environment: T3NativeEnvironment,
+  cwd: string,
+  dependencies: T3NativeDependencies,
+  use: (request: ReturnType<typeof t3Http>, token: string) => Promise<T>,
+): Promise<T> {
+  const descriptor = await t3Http(
+    environment.origin,
+    undefined,
+    dependencies,
+  )("/.well-known/t3/environment");
+  verifyT3Version(descriptor.serverVersion);
+  verifyT3Protocol(descriptor);
+  if (
+    descriptor.environmentId !== environment.environmentId ||
+    descriptor.serverVersion !== environment.serverVersion
+  )
+    fail("T3_ENVIRONMENT_CHANGED", "The selected T3 environment changed after preflight.");
+  const cliVersion = await readT3CliVersion(environment.cli, cwd, dependencies);
+  if (cliVersion !== descriptor.serverVersion)
+    fail("T3_VERSION_MISMATCH", versionGuidance(cliVersion, descriptor.serverVersion));
+  return withT3Session(environment, cwd, dependencies, use);
+}
+
+export async function readT3HandoffState(
+  environment: T3NativeEnvironment,
+  dependencies: T3NativeDependencies,
+  request: ReturnType<typeof t3Http>,
+  token: string,
+) {
+  const session = await request("/api/auth/session");
+  if (
+    session.authenticated !== true ||
+    session.sessionMethod !== "bearer-access-token" ||
+    !["orchestration:read", "orchestration:operate"].every(
+      (scope) => Array.isArray(session.scopes) && session.scopes.includes(scope),
+    )
+  )
+    fail("T3_AUTH_FAILED", "The official T3 session lacks handoff capabilities.");
+  const config = await (dependencies.getConfig ?? readT3Config)(environment.origin, token, request);
+  const methods = record(config.auth).sessionMethods;
+  if (!Array.isArray(methods) || !methods.includes("bearer-access-token"))
+    fail("T3_AUTH_UNSUPPORTED", "T3 does not advertise bearer session authentication.");
+  admitT3Catalog(config);
+  const identity = record(config.environment);
+  verifyT3Protocol(identity);
+  if (
+    identity.environmentId !== environment.environmentId ||
+    identity.serverVersion !== environment.serverVersion
+  )
+    fail("T3_ENVIRONMENT_CHANGED", "Authenticated T3 identity differs from discovery.");
+  const snapshot = await request("/api/projects");
+  const projects = records(snapshot.projects);
+  const ids = new Set<string>();
+  if (!Array.isArray(snapshot.projects))
+    fail("T3_RESPONSE_INVALID", "T3 project list is incompatible.");
+  for (const project of projects) {
+    const id = identifier(project.id);
+    if (
+      !id ||
+      ids.has(id) ||
+      !text(project.workspaceRoot) ||
+      !isAbsolute(project.workspaceRoot) ||
+      !(project.deletedAt === null || sessionListTimestamp(project.deletedAt))
+    )
+      return fail("T3_RESPONSE_INVALID", "T3 returned incompatible project identities.");
+    ids.add(id);
+  }
+  return { config, projects };
 }

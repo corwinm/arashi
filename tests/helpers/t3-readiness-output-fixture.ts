@@ -81,8 +81,8 @@ export async function withOutcome(
     f.allowWs("Pong");
     const descriptor = {
       environmentId: "environment-1",
-      serverVersion: "0.0.43",
-      orchestrationProtocolVersion: 1,
+      serverVersion: "0.1.15",
+      orchestrationProtocolVersion: 2,
       platform: { os: process.platform, arch: process.arch },
       capabilities: { repositoryIdentity: true, connectionProbe: true },
       extension: canaries[0],
@@ -153,6 +153,8 @@ export async function withOutcome(
         extension: canaries[3],
       },
       shell: {
+        schemaVersion: 1,
+        archivedThreads: [],
         snapshotSequence: 0,
         updatedAt: date,
         projects:
@@ -208,7 +210,7 @@ export async function withOutcome(
                   `console.error('${canaries[6]}');console.log(JSON.stringify({...session,token:null}));`,
                 )
               : cli.replace(
-                  "console.log('t3 v0.0.43');",
+                  "console.log('t3 v0.1.15');",
                   `{console.error('${canaries[6]}');process.exit(1);}`,
                 ),
       );

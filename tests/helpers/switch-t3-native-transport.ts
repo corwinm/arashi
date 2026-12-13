@@ -30,12 +30,49 @@ export async function nativeTransportFixture(
   const processes: { command: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }[] = [];
   const runtime = {
     environmentId: "environment-1",
-    serverVersion: "0.0.43",
-    orchestrationProtocolVersion: 1,
+    serverVersion: "0.1.15",
+    orchestrationProtocolVersion: 2,
   };
-  let cliVersion = "0.0.43";
+  let cliVersion = "0.1.15";
   let canary = "NATIVE_RAW_CANARY";
   let failTask = false;
+  async function applyCommand(command: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const receipt = JSON.parse(await readFile(await t3ReceiptPath(workspacePath), "utf8"));
+    expect(receipt.native.projectId).toBeTruthy();
+    expect(receipt.native.threadId).toBeTruthy();
+    expect(receipt.native.messageId).toBeTruthy();
+    if (command.type === "orchestration.launchThread")
+      expect(receipt.native.phase).toBe("submitting");
+    commands.push(command);
+    if (command.type === "project.create")
+      projects.push({
+        id: command.projectId,
+        workspaceRoot: command.workspaceRoot,
+        deletedAt: null,
+        title: canary,
+      });
+    if (command.type === "orchestration.launchThread")
+      threads.push({
+        id: command.threadId,
+        projectId: command.projectId,
+        worktreePath: null,
+        deletedAt: null,
+        title: canary,
+      });
+    if (command.type === "orchestration.launchThread") {
+      const message = command.initialMessage as Record<string, unknown>;
+      messages.push({ id: message.messageId, threadId: command.threadId, role: "user" });
+      if (failTask) throw new Error(canary);
+    }
+    return command.type === "project.create"
+      ? projects.at(-1)!
+      : {
+          threadId: command.threadId,
+          resumed: false,
+          sequence: 1,
+          projection: { thread: threads.at(-1), messages: messages },
+        };
+  }
   const dependencies: T3HandoffDependencies = {
     getConfig: async () => ({
       ...nativeConfig(),
@@ -58,38 +95,28 @@ export async function nativeTransportFixture(
       const path = new URL(String(url)).pathname;
       expect(init?.redirect).toBe("error");
       if (path.endsWith("environment")) return Response.json(runtime);
-      if (path.endsWith("snapshot")) return Response.json({ projects, threads, rawOutput: canary });
-      if (path.includes("/threads/"))
-        return Response.json({ thread: { messages }, rawOutput: canary });
-      const command = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      const receipt = JSON.parse(await readFile(await t3ReceiptPath(workspacePath), "utf8"));
-      expect(receipt.native.projectId).toBeTruthy();
-      expect(receipt.native.threadId).toBeTruthy();
-      expect(receipt.native.messageId).toBeTruthy();
-      if (command.type === "thread.turn.start") expect(receipt.native.phase).toBe("submitting");
-      commands.push(command);
-      if (command.type === "project.create")
-        projects.push({
-          id: command.projectId,
-          workspaceRoot: command.workspaceRoot,
-          deletedAt: null,
-          title: canary,
+      if (path === "/api/auth/session")
+        return Response.json({
+          authenticated: true,
+          sessionMethod: "bearer-access-token",
+          scopes: ["orchestration:read", "orchestration:operate"],
         });
-      if (command.type === "thread.create")
-        threads.push({
-          id: command.threadId,
-          projectId: command.projectId,
-          worktreePath: null,
-          deletedAt: null,
-          title: canary,
+      if (path === "/api/projects") return Response.json({ projects: projects });
+      if (path.includes("/threads/")) {
+        if (new Headers(init?.headers).get("x-t3-orchestration-protocol") !== "2")
+          throw Error("protocol");
+        return Response.json({
+          snapshotSequence: 1,
+          projection: {
+            thread: threads.find((t) => path.endsWith("/" + t.id)),
+            messages: messages,
+          },
         });
-      if (command.type === "thread.turn.start") {
-        const message = command.message as Record<string, unknown>;
-        messages.push({ id: message.messageId, role: "user" });
-        if (failTask) throw new Error(canary);
       }
-      return Response.json({ sequence: commands.length, rawOutput: canary });
+      if (path !== "/api/projects/mutate") throw Error("unexpected route");
+      return Response.json(await applyCommand(JSON.parse(String(init?.body))));
     }) as typeof fetch,
+    launchThread: (payload) => applyCommand({ ...payload, type: "orchestration.launchThread" }),
   };
   const input: Parameters<typeof dispatchT3Handoff>[0] = {
     workspacePath,

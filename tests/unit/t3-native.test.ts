@@ -35,32 +35,34 @@ async function runtimeFixture() {
 
 describe("official T3 discovery and auth", () => {
   test("bounds the official release and wire protocol explicitly", () => {
-    for (const version of ["0.0.43", "0.0.44", "0.0.99", "0.1.0", "1.0.0"])
+    for (const version of ["0.1.15", "0.1.16", "0.2.0", "1.0.0"])
       expect(() => verifyT3Version(version)).not.toThrow();
     for (const version of [
       undefined,
-      "0.0.42",
-      "0.0.43-nightly",
-      "0.0.44+build",
-      "00.0.44",
+      "0.1.14",
+      "0.1.15-nightly",
+      "0.1.16+build",
+      "00.1.16",
       "999999999999999999.0.0",
     ])
       expect(() => verifyT3Version(version)).toThrow();
-    expect(() => verifyT3Protocol({ orchestrationProtocolVersion: 1 })).not.toThrow();
-    expect(() => verifyT3Protocol({ orchestrationProtocolVersion: 2 })).toThrow();
+    expect(() => verifyT3Version("0.0.43")).toThrow(/0\.0\.43.*0\.1\.15.*protocol 2/);
+    for (const version of [undefined, null, 1, 3, "2", 2.5])
+      expect(() => verifyT3Protocol({ orchestrationProtocolVersion: version })).toThrow();
+    expect(() => verifyT3Protocol({ orchestrationProtocolVersion: 2 })).not.toThrow();
   });
   test.each([
-    { cli: "0.0.44", server: "0.0.44", protocol: 1, catalog: true, error: undefined },
-    { cli: "0.0.43", server: "0.0.44", protocol: 1, catalog: true, error: "T3_VERSION_MISMATCH" },
-    { cli: "0.0.44", server: "0.0.43", protocol: 1, catalog: true, error: "T3_VERSION_MISMATCH" },
+    { cli: "0.1.16", server: "0.1.16", protocol: 2, catalog: true, error: undefined },
+    { cli: "0.1.15", server: "0.1.16", protocol: 2, catalog: true, error: "T3_VERSION_MISMATCH" },
+    { cli: "0.1.16", server: "0.1.15", protocol: 2, catalog: true, error: "T3_VERSION_MISMATCH" },
     {
-      cli: "0.0.44",
-      server: "0.0.44",
-      protocol: 2,
+      cli: "0.1.16",
+      server: "0.1.16",
+      protocol: 3,
       catalog: true,
       error: "T3_PROTOCOL_UNSUPPORTED",
     },
-    { cli: "0.0.44", server: "0.0.44", protocol: 1, catalog: false, error: "T3_CATALOG_INVALID" },
+    { cli: "0.1.16", server: "0.1.16", protocol: 2, catalog: false, error: "T3_CATALOG_INVALID" },
   ])(
     "checks newer release compatibility before mutation: $cli / $server / $protocol / $catalog",
     async ({ cli, server, protocol, catalog, error }) => {
@@ -77,7 +79,7 @@ describe("official T3 discovery and auth", () => {
               : JSON.stringify({ token: "SECRET", sessionId: "owned-session" }),
           };
         },
-        getConfig: async () => (catalog ? nativeConfig() : { auth: nativeConfig().auth }),
+        getConfig: async () => (catalog ? nativeConfig(server) : { auth: nativeConfig().auth }),
         fetch: (async (url) => {
           const path = new URL(String(url)).pathname;
           if (path.endsWith("environment"))
@@ -90,6 +92,7 @@ describe("official T3 discovery and auth", () => {
           if (path.endsWith("session"))
             return Response.json({
               authenticated: true,
+              sessionMethod: "bearer-access-token",
               scopes: ["orchestration:read", "orchestration:operate"],
             });
           return Response.json({ projects: [], threads: [] });
@@ -97,7 +100,7 @@ describe("official T3 discovery and auth", () => {
       };
       const preflight = preflightT3Native(".", dependencies, { baseDir: fixture.baseDir });
       if (error) await expect(preflight).rejects.toMatchObject({ code: error });
-      else await expect(preflight).resolves.toMatchObject({ serverVersion: "0.0.44" });
+      else await expect(preflight).resolves.toMatchObject({ serverVersion: "0.1.16" });
       if (error && error !== "T3_CATALOG_INVALID") expect(commands).toEqual([["t3", "--version"]]);
       else expect(commands.at(-1)).toContain("revoke");
     },
@@ -138,7 +141,7 @@ describe("official T3 discovery and auth", () => {
           exitCode: 0,
           stderr: "SECRET",
           stdout: command.includes("--version")
-            ? "t3 v0.0.43"
+            ? "t3 v0.1.15"
             : command.includes("issue")
               ? JSON.stringify({ token: "SECRET", sessionId: "owned-session" })
               : "revoked",
@@ -151,8 +154,8 @@ describe("official T3 discovery and auth", () => {
         if (path.endsWith("environment"))
           return Response.json({
             environmentId: "environment-1",
-            serverVersion: "0.0.43",
-            orchestrationProtocolVersion: 1,
+            serverVersion: "0.1.15",
+            orchestrationProtocolVersion: 2,
             platform: { os: process.platform === "win32" ? "windows" : process.platform },
           });
         expect((init?.headers as Record<string, string> | undefined)?.authorization).toBe(
@@ -161,6 +164,7 @@ describe("official T3 discovery and auth", () => {
         if (path.endsWith("session"))
           return Response.json({
             authenticated: true,
+            sessionMethod: "bearer-access-token",
             scopes: ["orchestration:read", "orchestration:operate"],
           });
         return Response.json({ projects: [], threads: [] });
@@ -168,12 +172,12 @@ describe("official T3 discovery and auth", () => {
     };
     await expect(
       preflightT3Native(".", dependencies, { baseDir: fixture.baseDir }, true),
-    ).resolves.toMatchObject({ serverVersion: "0.0.43", config: {} });
+    ).resolves.toMatchObject({ serverVersion: "0.1.15", config: {} });
     expect(seen).toEqual([["t3", "--version"]]);
     seen.length = 0;
     await expect(
       preflightT3Native(".", dependencies, { baseDir: fixture.baseDir }),
-    ).resolves.toMatchObject({ serverVersion: "0.0.43" });
+    ).resolves.toMatchObject({ serverVersion: "0.1.15" });
     expect(seen[0]).toEqual(["t3", "--version"]);
     expect(seen.at(-1)).toContain("revoke");
     expect(seen.flat().join(" ")).not.toContain("SECRET");
@@ -207,11 +211,11 @@ describe("official T3 discovery and auth", () => {
     const request = t3Http("http://127.0.0.1:3773", "SECRET", {
       fetch: (async () => Response.json({ secret: "SECRET" }, { status: 403 })) as typeof fetch,
     });
-    await expect(request("/api/orchestration/snapshot")).rejects.toMatchObject({
+    await expect(request("/api/projects")).rejects.toMatchObject({
       code: "T3_AUTH_FAILED",
     });
     try {
-      await request("/api/orchestration/snapshot");
+      await request("/api/projects");
     } catch (error) {
       expect(String(error)).not.toContain("SECRET");
     }
@@ -246,6 +250,7 @@ describe("official T3 discovery and auth", () => {
         queueMicrotask(() => this.openedCallback?.());
       }
       addEventListener(name: string, callback: unknown) {
+        if (name === "close") this.closeCallback = callback as () => void;
         if (name === "open") this.openedCallback = callback as () => void;
         if (name === "message")
           this.messageCallback = callback as (event: { data: string }) => void;
@@ -262,7 +267,10 @@ describe("official T3 discovery and auth", () => {
           }),
         );
       }
-      close() {}
+      removeEventListener() {}
+      close() {
+        this.closeCallback?.();
+      }
     }
     vi.stubGlobal("WebSocket", Socket);
     const request = vi.fn(async () => ({ ticket: "owned-ticket" }));
@@ -270,7 +278,7 @@ describe("official T3 discovery and auth", () => {
       nativeConfig(),
     );
     expect(request).toHaveBeenCalledWith("/api/auth/websocket-ticket", {});
-    expect(opened?.searchParams.get("orchestrationProtocol")).toBe("1");
+    expect(opened?.searchParams.get("orchestrationProtocol")).toBe("2");
     expect(opened?.toString()).not.toContain("SECRET");
     expect(sent).toEqual({
       _tag: "Request",

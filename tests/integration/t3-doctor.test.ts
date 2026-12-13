@@ -95,9 +95,9 @@ async function fixture(global = false, scenario = "healthy") {
     capabilities: { repositoryIdentity: true, connectionProbe: true },
     environmentId: "environment-1",
     extension: "CANARY-private",
-    orchestrationProtocolVersion: 1,
+    orchestrationProtocolVersion: scenario === "legacy-protocol" ? 1 : 2,
     platform: { os: process.platform, arch: process.arch },
-    serverVersion: "0.0.43",
+    serverVersion: "0.1.15",
   };
   const auth = {
     bootstrapMethods: ["one-time-token"],
@@ -140,6 +140,8 @@ async function fixture(global = false, scenario = "healthy") {
       scopes: ["orchestration:read"],
     },
     shell: {
+      schemaVersion: 1,
+      archivedThreads: [],
       snapshotSequence: 0,
       updatedAt: new Date().toISOString(),
       projects:
@@ -718,4 +720,19 @@ describe("doctor T3 command boundary A05/A06/A11/A21", () => {
       await f.dispose();
     }
   });
+});
+
+test("doctor reports the detected and supported protocol before issuing a session", async () => {
+  const { f, cwd, env, args } = await fixture(false, "legacy-protocol");
+  try {
+    const result = await run(cwd, env, [entry, ...args, "--t3-authenticated", "--json"]);
+    expect(result.exitCode).toBe(1);
+    expect(data(result.stdout).findings[0]).toMatchObject({
+      code: "T3_PROTOCOL_UNSUPPORTED",
+      message: expect.stringMatching(/protocol: 1.*Supported protocol: 2.*0\.1\.15/),
+    });
+    expect((await f.effects()).some((effect) => effect.kind === "session")).toBe(false);
+  } finally {
+    await f.dispose();
+  }
 });

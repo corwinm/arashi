@@ -102,64 +102,96 @@ export async function switchFixture(roots: string[]) {
         )
       : create;
   };
+  async function applyCommand(command: Record<string, unknown>): Promise<Record<string, unknown>> {
+    commands.push(command);
+    const receipt = JSON.parse(await readFile(await path(), "utf8"));
+    expect(receipt.native).toBeDefined();
+    if (input.switch) {
+      expect(receipt.version).toBe(3);
+      expect(receipt.intentId).toBe(input.switch.intentId);
+      expect(receipt.selectedGitIdentity).toEqual(await identity(input.workspacePath));
+      if (command.type === "project.create") {
+        expect(receipt.preparation.project).toBe("requesting");
+        expect(command.projectId).toBe(receipt.native.projectId);
+      }
+      if (command.type === "orchestration.launchThread") {
+        expect(receipt.preparation.thread).toBe("requesting");
+        expect(command.threadId).toBe(receipt.native.threadId);
+      }
+    }
+    if (command.type === "orchestration.launchThread")
+      expect(receipt.native.phase).toBe("submitting");
+    const fail = command.type === failType;
+    if (fail && failure === "before") {
+      failType = "";
+      throw new Error("TRANSPORT-CANARY");
+    }
+    if (command.type === "project.create")
+      projects.push({
+        id: command.projectId,
+        workspaceRoot: command.workspaceRoot,
+        deletedAt: null,
+      });
+    if (command.type === "orchestration.launchThread")
+      threads.push({
+        id: command.threadId,
+        projectId: command.projectId,
+        worktreePath: null,
+        deletedAt: null,
+      });
+    if (command.type === "orchestration.launchThread" && savedMessage)
+      messages.push({
+        id: (command.initialMessage as Record<string, unknown>).messageId,
+        threadId: command.threadId,
+        role: "user",
+      });
+    if (fail) {
+      failType = "";
+      if (failure === "malformed") return { bad: "ACK-CANARY" };
+      if (failure === "rejection") throw Error("ACK-CANARY");
+      throw new Error("TRANSPORT-CANARY");
+    }
+    return command.type === "project.create"
+      ? projects.at(-1)!
+      : {
+          threadId: command.threadId,
+          resumed: false,
+          sequence: 1,
+          projection: { thread: threads.at(-1), messages: messages },
+        };
+  }
   const dependencies: ProbeDependencies = {
     fetch: (async (url, init) => {
       const endpoint = new URL(String(url)).pathname;
       if (endpoint.endsWith("environment"))
         return Response.json({
           environmentId: "environment-1",
-          serverVersion: "0.0.43",
-          orchestrationProtocolVersion: 1,
+          serverVersion: "0.1.15",
+          orchestrationProtocolVersion: 2,
         });
-      if (endpoint.endsWith("snapshot")) return Response.json({ projects, threads });
-      if (endpoint.includes("/threads/")) return Response.json({ thread: { messages } });
-      const command = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      commands.push(command);
-      const receipt = JSON.parse(await readFile(await path(), "utf8"));
-      expect(receipt.native).toBeDefined();
-      if (input.switch) {
-        expect(receipt.version).toBe(3);
-        expect(receipt.intentId).toBe(input.switch.intentId);
-        expect(receipt.selectedGitIdentity).toEqual(await identity(input.workspacePath));
-        if (command.type === "project.create") {
-          expect(receipt.preparation.project).toBe("requesting");
-          expect(command.projectId).toBe(receipt.native.projectId);
-        }
-        if (command.type === "thread.create") {
-          expect(receipt.preparation.thread).toBe("requesting");
-          expect(command.threadId).toBe(receipt.native.threadId);
-        }
-      }
-      if (command.type === "thread.turn.start") expect(receipt.native.phase).toBe("submitting");
-      const fail = command.type === failType;
-      if (fail && failure === "before") {
-        failType = "";
-        throw new Error("TRANSPORT-CANARY");
-      }
-      if (command.type === "project.create")
-        projects.push({
-          id: command.projectId,
-          workspaceRoot: command.workspaceRoot,
-          deletedAt: null,
+      if (endpoint === "/api/auth/session")
+        return Response.json({
+          authenticated: true,
+          sessionMethod: "bearer-access-token",
+          scopes: ["orchestration:read", "orchestration:operate"],
         });
-      if (command.type === "thread.create")
-        threads.push({
-          id: command.threadId,
-          projectId: command.projectId,
-          worktreePath: null,
-          deletedAt: null,
+      if (endpoint === "/api/projects") return Response.json({ projects: projects });
+      if (endpoint.includes("/threads/")) {
+        if (new Headers(init?.headers).get("x-t3-orchestration-protocol") !== "2")
+          throw Error("protocol");
+        return Response.json({
+          snapshotSequence: 1,
+          projection: {
+            thread: threads.find((t) => endpoint.endsWith("/" + t.id)),
+            messages: messages,
+          },
         });
-      if (command.type === "thread.turn.start" && savedMessage)
-        messages.push({ id: (command.message as Record<string, unknown>).messageId, role: "user" });
-      if (fail) {
-        failType = "";
-        if (failure === "malformed") return Response.json({ bad: "ACK-CANARY" });
-        if (failure === "rejection")
-          return Response.json({ secret: "ACK-CANARY" }, { status: 403 });
-        throw new Error("TRANSPORT-CANARY");
       }
-      return Response.json({ sequence: commands.length });
+      if (endpoint !== "/api/projects/mutate") throw Error("unexpected route");
+      return Response.json(await applyCommand(JSON.parse(String(init?.body))));
     }) as typeof fetch,
+    launchThread: (payload) => applyCommand({ ...payload, type: "orchestration.launchThread" }),
+
     getConfig: async () => nativeConfig(),
     runProcess: async (command, options) => {
       expect(options.cwd).toBe(input.workspacePath);
@@ -167,7 +199,7 @@ export async function switchFixture(roots: string[]) {
         exitCode: 0,
         stderr: "SESSION-CANARY",
         stdout: command.includes("--version")
-          ? "t3 v0.0.43"
+          ? "t3 v0.1.15"
           : command.includes("issue")
             ? JSON.stringify({ sessionId: "session-1", token: "TOKEN-CANARY" })
             : "revoked",

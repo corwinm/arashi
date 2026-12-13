@@ -2,7 +2,7 @@ import { nativeConfig, nativeEnvironment } from "../helpers/t3-native.ts";
 import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   dispatchT3Handoff,
   t3ReceiptPath,
@@ -83,7 +83,7 @@ describe("T3 handoff input", () => {
   });
 });
 
-async function handoffFixture(serverVersion = "0.0.43") {
+async function handoffFixture(serverVersion = "0.1.15") {
   const { common, workspacePath } = await fixture();
   const projects: Record<string, unknown>[] = [];
   const threads: Record<string, unknown>[] = [];
@@ -92,8 +92,58 @@ async function handoffFixture(serverVersion = "0.0.43") {
   let failAt = "";
   let failAfterAcceptance = false;
   let failAfterCreation = false;
+  async function applyCommand(command: Record<string, unknown>): Promise<Record<string, unknown>> {
+    commands.push(command);
+    const receipt = JSON.parse(
+      await readFile(await t3ReceiptPath(workspacePath, dependencies), "utf8"),
+    );
+    expect(receipt.native).toBeDefined();
+    if (command.type === "orchestration.launchThread")
+      expect(receipt.native.phase).toBe("submitting");
+    if (command.type === failAt) {
+      failAt = "";
+      throw new Error("SECRET response");
+    }
+    if (command.type === "project.create")
+      projects.push({
+        id: command.projectId,
+        workspaceRoot: command.workspaceRoot,
+        deletedAt: null,
+        defaultModelSelection: null,
+      });
+    if (command.type === "orchestration.launchThread")
+      threads.push({
+        id: command.threadId,
+        projectId: command.projectId,
+        worktreePath: null,
+        deletedAt: null,
+      });
+    if (command.type === "orchestration.launchThread" && failAfterCreation) {
+      failAfterCreation = false;
+      throw new Error("accepted thread followed by timeout SECRET");
+    }
+    if (command.type === "orchestration.launchThread") {
+      messages.push({
+        id: (command.initialMessage as Record<string, unknown>).messageId,
+        threadId: command.threadId,
+        role: "user",
+      });
+      if (failAfterAcceptance) {
+        failAfterAcceptance = false;
+        throw new Error("Timeout after accepted task SECRET");
+      }
+    }
+    return command.type === "project.create"
+      ? projects.at(-1)!
+      : {
+          threadId: command.threadId,
+          resumed: false,
+          sequence: 1,
+          projection: { thread: threads.at(-1), messages: messages },
+        };
+  }
   const dependencies: T3HandoffDependencies = {
-    getConfig: async () => nativeConfig(),
+    getConfig: async () => nativeConfig(serverVersion),
     resolveGitCommonDirectory: async () => common,
     runProcess: async (command) => ({
       exitCode: 0,
@@ -110,49 +160,30 @@ async function handoffFixture(serverVersion = "0.0.43") {
         return Response.json({
           environmentId: "environment-1",
           serverVersion,
-          orchestrationProtocolVersion: 1,
+          orchestrationProtocolVersion: 2,
         });
-      if (path.endsWith("snapshot")) return Response.json({ projects, threads });
-      if (path.startsWith("/api/orchestration/threads/"))
-        return Response.json({ thread: { messages } });
-      const command = JSON.parse(String(init?.body));
-      commands.push(command);
-      const receipt = JSON.parse(
-        await readFile(await t3ReceiptPath(workspacePath, dependencies), "utf8"),
-      );
-      expect(receipt.native).toBeDefined();
-      if (command.type === "thread.turn.start") expect(receipt.native.phase).toBe("submitting");
-      if (command.type === failAt) {
-        failAt = "";
-        throw new Error("SECRET response");
-      }
-      if (command.type === "project.create")
-        projects.push({
-          id: command.projectId,
-          workspaceRoot: command.workspaceRoot,
-          deletedAt: null,
-          defaultModelSelection: null,
+      if (path === "/api/auth/session")
+        return Response.json({
+          authenticated: true,
+          sessionMethod: "bearer-access-token",
+          scopes: ["orchestration:read", "orchestration:operate"],
         });
-      if (command.type === "thread.create")
-        threads.push({
-          id: command.threadId,
-          projectId: command.projectId,
-          worktreePath: null,
-          deletedAt: null,
+      if (path === "/api/projects") return Response.json({ projects: projects });
+      if (path.includes("/threads/")) {
+        if (new Headers(init?.headers).get("x-t3-orchestration-protocol") !== "2")
+          throw Error("protocol");
+        return Response.json({
+          snapshotSequence: 1,
+          projection: {
+            thread: threads.find((t) => path.endsWith("/" + t.id)),
+            messages: messages,
+          },
         });
-      if (command.type === "thread.create" && failAfterCreation) {
-        failAfterCreation = false;
-        throw new Error("accepted thread followed by timeout SECRET");
       }
-      if (command.type === "thread.turn.start") {
-        messages.push({ id: command.message.messageId, role: "user" });
-        if (failAfterAcceptance) {
-          failAfterAcceptance = false;
-          throw new Error("Timeout after accepted task SECRET");
-        }
-      }
-      return Response.json({ sequence: commands.length });
+      if (path !== "/api/projects/mutate") throw Error("unexpected route");
+      return Response.json(await applyCommand(JSON.parse(String(init?.body))));
     }) as typeof fetch,
+    launchThread: (payload) => applyCommand({ ...payload, type: "orchestration.launchThread" }),
   };
   const input = {
     branch: "feature/test",
@@ -182,20 +213,19 @@ async function handoffFixture(serverVersion = "0.0.43") {
 
 describe("native T3 receipt protection", () => {
   test("dispatches on a newer stable release with the supported protocol", async () => {
-    const fixture = await handoffFixture("0.0.44");
+    const fixture = await handoffFixture("0.1.16");
     await expect(dispatchT3Handoff(fixture.input)).resolves.toMatchObject({
       status: "succeeded",
-      environment: { serverVersion: "0.0.44" },
+      environment: { serverVersion: "0.1.16" },
     });
     expect(fixture.commands.map((command) => command.type)).toEqual([
       "project.create",
-      "thread.create",
-      "thread.turn.start",
+      "orchestration.launchThread",
     ]);
   });
   test("server upgrades after preflight fail before session issuance or remote mutation", async () => {
-    const fixture = await handoffFixture("0.0.44");
-    fixture.input.environment.serverVersion = "0.0.43";
+    const fixture = await handoffFixture("0.1.16");
+    fixture.input.environment.serverVersion = "0.1.15";
     const authentication: string[][] = [];
     const run = fixture.input.dependencies.runProcess!;
     fixture.input.dependencies.runProcess = async (command, options) => {
@@ -213,7 +243,7 @@ describe("native T3 receipt protection", () => {
     const authentication: string[][] = [];
     fixture.input.dependencies.runProcess = async (command) => {
       authentication.push([...command]);
-      return { exitCode: 0, stderr: "", stdout: "t3 v0.0.44" };
+      return { exitCode: 0, stderr: "", stdout: "t3 v0.1.16" };
     };
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
       code: "T3_VERSION_MISMATCH",
@@ -229,10 +259,7 @@ describe("native T3 receipt protection", () => {
     fixture.projects.push({ id: "existing-project", workspaceRoot: alias, deletedAt: null });
     const result = await dispatchT3Handoff(fixture.input);
     expect(result.project).toMatchObject({ id: "existing-project", created: false });
-    expect(fixture.commands.map((command) => command.type)).toEqual([
-      "thread.create",
-      "thread.turn.start",
-    ]);
+    expect(fixture.commands.map((command) => command.type)).toEqual(["orchestration.launchThread"]);
   });
 
   test("alias-equivalent projects remain ambiguous instead of creating another project", async () => {
@@ -259,8 +286,7 @@ describe("native T3 receipt protection", () => {
         project: { id: "existing-project", created: false },
       });
       expect(fixture.commands.map((command) => command.type)).toEqual([
-        "thread.create",
-        "thread.turn.start",
+        "orchestration.launchThread",
       ]);
     },
   );
@@ -287,10 +313,7 @@ describe("native T3 receipt protection", () => {
       model: "catalog-default",
       options: [{ id: "reasoningEffort", value: "high" }],
     });
-    expect(fixture.commands.map((command) => command.type)).toEqual([
-      "thread.create",
-      "thread.turn.start",
-    ]);
+    expect(fixture.commands.map((command) => command.type)).toEqual(["orchestration.launchThread"]);
   });
 
   test.each(["approval-required", "auto-accept-edits", "full-access"] as const)(
@@ -307,14 +330,16 @@ describe("native T3 receipt protection", () => {
       });
       expect(fixture.commands.map((command) => command.type)).toEqual([
         "project.create",
-        "thread.create",
-        "thread.turn.start",
+        "orchestration.launchThread",
       ]);
       expect(fixture.commands[0]!.workspaceRoot).toBe(fixture.input.workspacePath);
-      expect(fixture.commands[1]).toMatchObject({ worktreePath: null, runtimeMode: permission });
-      expect(fixture.commands[2]).toMatchObject({
+      expect(fixture.commands[1]).toMatchObject({
+        workspaceStrategy: { type: "root" },
         runtimeMode: permission,
-        message: { text: "TOP SECRET PROMPT" },
+      });
+      expect(fixture.commands[1]).toMatchObject({
+        runtimeMode: permission,
+        initialMessage: { text: "TOP SECRET PROMPT" },
       });
       const persisted = await readFile(result.receiptPath!, "utf8");
       expect(persisted).not.toContain("SECRET");
@@ -326,42 +351,32 @@ describe("native T3 receipt protection", () => {
       await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
         code: "T3_DUPLICATE_HANDOFF_BLOCKED",
       });
-      expect(fixture.commands).toHaveLength(3);
+      expect(fixture.commands).toHaveLength(2);
     },
   );
 
-  test.each(["project.create", "thread.create"])(
-    "reconciles partial %s failure using saved identifiers",
-    async (type) => {
-      const fixture = await handoffFixture();
-      fixture.fail(type);
-      await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
-        result: { status: "failed", retry: { safe: true } },
-      });
-      await expect(dispatchT3Handoff(fixture.input)).resolves.toMatchObject({
-        status: "succeeded",
-      });
-      expect(fixture.projects).toHaveLength(1);
-      expect(fixture.threads).toHaveLength(1);
-      expect(
-        fixture.commands.filter((command) => command.type === "thread.turn.start"),
-      ).toHaveLength(1);
-    },
-  );
-
-  test("thread creation accepted before timeout is reconciled without creating another thread", async () => {
+  test("unacknowledged project creation cannot be repeated without exact evidence", async () => {
+    const fixture = await handoffFixture();
+    fixture.fail("project.create");
+    await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
+      result: { retry: { safe: false } },
+    });
+    await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
+      code: "T3_PREPARATION_UNCERTAIN",
+    });
+    expect(fixture.commands).toHaveLength(1);
+  });
+  test("thread without matching message stays indeterminate", async () => {
     const fixture = await handoffFixture();
     fixture.timeoutAfterCreation();
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
-      result: { status: "failed" },
+      result: { status: "indeterminate" },
     });
-    await expect(dispatchT3Handoff(fixture.input)).resolves.toMatchObject({ status: "succeeded" });
-    expect(fixture.commands.filter((command) => command.type === "thread.create")).toHaveLength(1);
-    expect(fixture.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(
-      1,
-    );
+    await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
+      code: "T3_DISPATCH_UNCERTAIN",
+    });
+    expect(fixture.commands).toHaveLength(2);
   });
-
   test("concurrent invocation never starts a second dispatch", async () => {
     const fixture = await handoffFixture();
     const results = await Promise.allSettled([
@@ -373,9 +388,9 @@ describe("native T3 receipt protection", () => {
     expect((failure as PromiseRejectedResult).reason.code).toMatch(
       /T3_HANDOFF_LOCKED|T3_DUPLICATE_HANDOFF_BLOCKED/u,
     );
-    expect(fixture.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(
-      1,
-    );
+    expect(
+      fixture.commands.filter((command) => command.type === "orchestration.launchThread"),
+    ).toHaveLength(1);
   });
 
   test("accepted task followed by timeout is confirmed on restart without a second submission", async () => {
@@ -385,14 +400,14 @@ describe("native T3 receipt protection", () => {
       result: { status: "indeterminate", retry: { safe: false } },
     });
     await expect(dispatchT3Handoff(fixture.input)).resolves.toMatchObject({ status: "succeeded" });
-    expect(fixture.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(
-      1,
-    );
+    expect(
+      fixture.commands.filter((command) => command.type === "orchestration.launchThread"),
+    ).toHaveLength(1);
   });
 
   test("uncertain unaccepted task never resubmits, even if the thread is deleted", async () => {
     const fixture = await handoffFixture();
-    fixture.fail("thread.turn.start");
+    fixture.fail("orchestration.launchThread");
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
       result: { status: "indeterminate" },
     });
@@ -403,9 +418,9 @@ describe("native T3 receipt protection", () => {
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
       code: "T3_DISPATCH_UNCERTAIN",
     });
-    expect(fixture.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(
-      1,
-    );
+    expect(
+      fixture.commands.filter((command) => command.type === "orchestration.launchThread"),
+    ).toHaveLength(1);
   });
 
   test.each(["succeeded", "dispatching", "indeterminate", "failed"])(
@@ -428,13 +443,13 @@ describe("native T3 receipt protection", () => {
       await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
         code: "T3_DUPLICATE_HANDOFF_BLOCKED",
       });
-      expect(fixture.commands).toHaveLength(3);
+      expect(fixture.commands).toHaveLength(2);
     },
   );
 
   test("blocks changed prompt, permissions, and explicit model selection", async () => {
     const fixture = await handoffFixture();
-    fixture.fail("thread.create");
+    fixture.fail("project.create");
     await expect(dispatchT3Handoff(fixture.input)).rejects.toBeInstanceOf(T3HandoffError);
     fixture.input.environment.settings = { model: "other" };
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
@@ -469,7 +484,7 @@ describe("native T3 receipt protection", () => {
       exitCode: command.includes("revoke") ? -1 : 0,
       stderr: "SECRET",
       stdout: command.includes("--version")
-        ? "t3 v0.0.43"
+        ? "t3 v0.1.15"
         : JSON.stringify({ sessionId: "session-1", token: "SECRET" }),
     });
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
@@ -480,12 +495,12 @@ describe("native T3 receipt protection", () => {
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
       code: "T3_DUPLICATE_HANDOFF_BLOCKED",
     });
-    expect(fixture.commands).toHaveLength(3);
+    expect(fixture.commands).toHaveLength(2);
   });
 
   test("fresh catalog rejection stops remote preparation when preflight has become stale", async () => {
     const fixture = await handoffFixture();
-    fixture.input.dependencies.getConfig = async () => ({ providers: [], settings: {} });
+    fixture.input.dependencies.getConfig = async () => ({ ...nativeConfig(), providers: [] });
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
       code: "T3_PROVIDER_AMBIGUOUS",
       result: { status: "failed" },
@@ -523,7 +538,7 @@ describe("native T3 receipt protection", () => {
     delete fixture.input.dependencies.syncDirectory;
     delete fixture.input.dependencies.setWindowsOwnerOnly;
     await expect(dispatchT3Handoff(fixture.input)).resolves.toMatchObject({ status: "succeeded" });
-    expect(fixture.commands).toHaveLength(3);
+    expect(fixture.commands).toHaveLength(2);
   });
 
   test("receipt security or sync failure before dispatch prevents every remote mutation", async () => {
@@ -560,5 +575,154 @@ describe("native T3 receipt protection", () => {
       receiptPath: null,
     });
     expect(fixture.commands).toHaveLength(0);
+  });
+});
+
+describe("protocol 2 launch boundary", () => {
+  test("sends a single ticketed root launch and requires matching projection evidence", async () => {
+    const f = await handoffFixture();
+    f.projects.push(
+      { id: "ancestor", workspaceRoot: join(f.input.workspacePath, ".."), deletedAt: null },
+      {
+        id: "exact",
+        workspaceRoot: f.input.workspacePath,
+        deletedAt: null,
+        defaultThreadEnvMode: "worktree",
+      },
+    );
+    f.input.request.permission = "approval-required";
+    const transport = f.input.dependencies.fetch!;
+    f.input.dependencies.fetch = (async (url, init) => {
+      if (new URL(String(url)).pathname === "/api/auth/websocket-ticket") {
+        expect(init?.body).toBe("{}");
+        return Response.json({ ticket: "one-use-ticket" });
+      }
+      return transport(url, init);
+    }) as typeof fetch;
+    const accept = f.input.dependencies.launchThread!;
+    delete f.input.dependencies.launchThread;
+    const frames: Record<string, unknown>[] = [];
+    let opened: URL | undefined;
+    class Socket extends EventTarget {
+      static CLOSED = 3;
+      readyState = 1;
+      constructor(url: URL) {
+        super();
+        opened = url;
+        queueMicrotask(() => this.dispatchEvent(new Event("open")));
+      }
+      close() {
+        this.readyState = 3;
+        this.dispatchEvent(new Event("close"));
+      }
+      send(raw: string) {
+        const frame = JSON.parse(raw);
+        frames.push(frame);
+        void accept(frame.payload).then((value) =>
+          this.dispatchEvent(
+            new MessageEvent("message", {
+              data: JSON.stringify({
+                _tag: "Exit",
+                requestId: frame.id,
+                exit: { _tag: "Success", value },
+              }),
+            }),
+          ),
+        );
+      }
+    }
+    vi.stubGlobal("WebSocket", Socket);
+    try {
+      const result = await dispatchT3Handoff(f.input);
+      expect(opened?.search).toBe("?orchestrationProtocol=2&wsTicket=one-use-ticket");
+      expect(frames).toEqual([
+        {
+          _tag: "Request",
+          id: "1",
+          tag: "orchestration.launchThread",
+          headers: [],
+          payload: {
+            commandId: "arashi-turn-" + result.native!.messageId,
+            threadId: result.native!.threadId,
+            projectId: "exact",
+            title: f.input.branch,
+            modelSelection: result.selection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: result.native!.messageId,
+              text: f.input.request.prompt,
+              attachments: [],
+            },
+          },
+        },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  test.each(["thread", "project", "worktree", "deleted", "role", "message", "owner"])(
+    "uncertain response cannot be confirmed by mismatched %s",
+    async (kind) => {
+      const f = await handoffFixture();
+      f.timeoutAfterAcceptance();
+      await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+        result: { status: "indeterminate" },
+      });
+      const thread = f.threads[0]!,
+        message = f.messages[0]!;
+      if (kind === "thread") thread.id = "other";
+      if (kind === "project") thread.projectId = "other";
+      if (kind === "worktree") thread.worktreePath = f.input.workspacePath;
+      if (kind === "deleted") thread.deletedAt = "2026-12-01T00:00:00Z";
+      if (kind === "role") message.role = "assistant";
+      if (kind === "message") message.id = "other";
+      if (kind === "owner") message.threadId = "other";
+      await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+        code: "T3_DISPATCH_UNCERTAIN",
+      });
+      expect(f.commands).toHaveLength(2);
+    },
+  );
+  test.each(["protocol", "server", "identity", "permission", "scopes"])(
+    "rechecks authenticated %s before mutation",
+    async (kind) => {
+      const f = await handoffFixture();
+      const config = nativeConfig();
+      if (kind === "protocol") config.environment.orchestrationProtocolVersion = 1;
+      if (kind === "server") config.environment.serverVersion = "0.1.16";
+      if (kind === "identity") config.environment.environmentId = "other";
+      if (kind === "permission")
+        Object.assign(config.providers[0]!, { supportedRuntimeModes: ["approval-required"] });
+      if (kind === "scopes") {
+        const original = f.input.dependencies.fetch!;
+        f.input.dependencies.fetch = (async (url, init) =>
+          String(url).endsWith("/session")
+            ? Response.json({
+                authenticated: true,
+                sessionMethod: "bearer-access-token",
+                scopes: ["orchestration:read"],
+              })
+            : original(url, init)) as typeof fetch;
+      }
+      f.input.dependencies.getConfig = async () => config;
+      await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
+      expect(f.commands).toEqual([]);
+    },
+  );
+  test("a protocol 1 native receipt cannot be upgraded into a new launch", async () => {
+    const f = await handoffFixture();
+    const result = await dispatchT3Handoff(f.input);
+    const saved = JSON.parse(await readFile(result.receiptPath!, "utf8"));
+    saved.adapterVersion = "1";
+    delete saved.preparation;
+    saved.native.phase = "preparing";
+    saved.status = saved.dispatch.status = "failed";
+    await writeFile(result.receiptPath!, JSON.stringify(saved));
+    await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+      code: "T3_DUPLICATE_HANDOFF_BLOCKED",
+    });
+    expect(f.commands).toHaveLength(2);
   });
 });

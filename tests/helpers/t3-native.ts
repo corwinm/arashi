@@ -1,5 +1,6 @@
 import type { T3NativeEnvironment } from "../../src/lib/t3-native.ts";
-export const nativeConfig = () => ({
+export const nativeConfig = (serverVersion = "0.1.15") => ({
+  environment: { environmentId: "environment-1", serverVersion, orchestrationProtocolVersion: 2 },
   auth: { sessionMethods: ["bearer-access-token"] },
   settings: { defaultModelSelection: null },
   providers: [
@@ -8,6 +9,8 @@ export const nativeConfig = () => ({
       driver: "codex",
       enabled: true,
       installed: true,
+      version: "1.0.0",
+      checkedAt: "2026-01-01T00:00:00Z",
       status: "ready",
       auth: { status: "authenticated" },
       models: [
@@ -34,7 +37,7 @@ export const nativeEnvironment = (): T3NativeEnvironment => ({
   cli: "t3",
   origin: "http://127.0.0.1:3773",
   environmentId: "environment-1",
-  serverVersion: "0.0.43",
+  serverVersion: "0.1.15",
   settings: {},
   config: nativeConfig(),
 });

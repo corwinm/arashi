@@ -139,10 +139,12 @@ test("proven Windows ACLs admit an existing receipt without changing its schema"
   expect(out.exitCode).toBe(0);
   expect(assertWindowsOwnerOnly).toHaveBeenCalledWith(await f.path());
   expect(native.preflight).toHaveBeenCalled();
-  expect(f.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(1);
+  expect(
+    f.commands.filter((command) => command.type === "orchestration.launchThread"),
+  ).toHaveLength(1);
 });
 
-test.each(["project-requesting", "thread-requesting", "submitting"])(
+test.each(["project-requesting", "submitting"])(
   "branch change before %s blocks the next native mutation",
   async (stage) => {
     f.dependencies.receiptProbe = async (current, boundary) => {
@@ -153,18 +155,14 @@ test.each(["project-requesting", "thread-requesting", "submitting"])(
       code: "T3_WORKSPACE_CHANGED",
     });
     const forbidden =
-      stage === "project-requesting"
-        ? "project.create"
-        : stage === "thread-requesting"
-          ? "thread.create"
-          : "thread.turn.start";
+      stage === "project-requesting" ? "project.create" : "orchestration.launchThread";
     expect(f.commands.some((command) => command.type === forbidden)).toBe(false);
   },
 );
 
 test("same-branch edits and new commits remain allowed without receipt schema changes", async () => {
   f.dependencies.receiptProbe = async (stage, boundary) => {
-    if (stage !== "thread-requesting" || boundary !== 6) return;
+    if (stage !== "submitting" || boundary !== 6) return;
     await writeFile(join(f.input.workspacePath, "working.txt"), "allowed working change");
     await git(
       f.input.workspacePath,
@@ -187,5 +185,7 @@ test("same-branch edits and new commits remain allowed without receipt schema ch
     "inode",
   ]);
   expect((await dispatchT3Handoff(f.input)).status).toBe("succeeded");
-  expect(f.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(1);
+  expect(
+    f.commands.filter((command) => command.type === "orchestration.launchThread"),
+  ).toHaveLength(1);
 });

@@ -13,8 +13,6 @@ const updates = [
   "selection",
   "project-requesting",
   "project-confirmed",
-  "thread-requesting",
-  "thread-confirmed",
   "submitting",
   "accepted",
 ];
@@ -65,11 +63,9 @@ test.each(cases)(
     const permitted =
       stage === "initial" || stage === "selection" || stage === "project-requesting"
         ? 0
-        : stage === "project-confirmed" || stage === "thread-requesting"
-          ? 1
-          : stage === "thread-confirmed" || stage === "submitting"
-            ? 2
-            : 3;
+        : stage === "accepted"
+          ? 2
+          : 1;
     expect(state.commands).toHaveLength(permitted);
     if (stage === "accepted") {
       expect(state.messages).toHaveLength(1);
@@ -102,7 +98,7 @@ test.each([true, false])(
     expect(saved.native.phase).toBe("submitting");
     const state = JSON.parse(await readFile(c.statePath, "utf8"));
     expect(
-      state.commands.filter((v: { type: string }) => v.type === "thread.turn.start"),
+      state.commands.filter((v: { type: string }) => v.type === "orchestration.launchThread"),
     ).toHaveLength(1);
     await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({ code: "T3_HANDOFF_LOCKED" });
     // Explicit operator action only after the child is dead and fixture server state has been examined.
@@ -121,7 +117,7 @@ test.each([true, false])(
         code: "T3_UNRESOLVED_HANDOFF",
       });
     }
-    expect(f.commands.filter((v) => v.type === "thread.turn.start")).toEqual([]);
+    expect(f.commands.filter((v) => v.type === "orchestration.launchThread")).toEqual([]);
   },
   15_000,
 );

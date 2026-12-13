@@ -24,10 +24,12 @@ describe("D1 effect-ledger fixture foundation (not readiness acceptance)", () =>
     f.allowHttp("GET", "/api/orchestration/shell");
     expect(
       await t3Http(f.origin, undefined, f.dependencies)("/.well-known/t3/environment"),
-    ).toMatchObject({ environmentId: "environment-1", orchestrationProtocolVersion: 1 });
+    ).toMatchObject({ environmentId: "environment-1", orchestrationProtocolVersion: 2 });
     const token = await f.issueOwnedSession();
     expect(await t3Http(f.origin, token, f.dependencies)("/api/orchestration/shell")).toEqual({
       projects: [],
+      schemaVersion: 1,
+      archivedThreads: [],
       snapshotSequence: 0,
       threads: [],
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -86,7 +88,7 @@ describe("D1 effect-ledger fixture foundation (not readiness acceptance)", () =>
       headers: [],
       id: "1",
       payload: {},
-      tag: "thread.turn.start",
+      tag: "orchestration.launchThread",
     });
     const effects = await f.effects();
     expect(effects.some((e) => e.kind === "denied" && e.boundary === "ws")).toBe(true);
@@ -134,7 +136,7 @@ describe("D1 effect-ledger fixture foundation (not readiness acceptance)", () =>
       (
         await promisify(execFile)(f.cli, ["--version"], { cwd: f.repo, env: f.env, timeout: 2000 })
       ).stdout.trim(),
-    ).toBe("t3 v0.0.43");
+    ).toBe("t3 v0.1.15");
     expect((await f.effects()).filter((e) => e.kind === "process")).toHaveLength(1);
     await expect(
       f.dependencies.runProcess!(f.versionArgv, { cwd: f.root, env: f.env }),
@@ -147,7 +149,7 @@ describe("D1 effect-ledger fixture foundation (not readiness acceptance)", () =>
     ).rejects.toThrow("denied");
     expect(
       (await f.dependencies.runProcess!(f.versionArgv, { cwd: f.repo, env: f.env })).stdout.trim(),
-    ).toBe("t3 v0.0.43");
+    ).toBe("t3 v0.1.15");
     await expect(f.dependencies.readRuntime!(join(f.root, "unknown"))).rejects.toThrow("denied");
     f.allowRead(f.runtimePath);
     expect(JSON.parse(await f.dependencies.readRuntime!(f.runtimePath)).origin).toBe(f.origin);
@@ -220,19 +222,19 @@ describe("D1 effect-ledger fixture foundation (not readiness acceptance)", () =>
     expect(
       (
         await f.dependencies.fetch!(`${f.origin}/api/auth/websocket-ticket`, {
-          body: '{"task":"private"}',
+          body: '{"task":"PRIVATE_TASK_CANARY"}',
           headers: { authorization: `Bearer ${token}` },
           method: "POST",
           redirect: "error",
         })
       ).status,
     ).toBe(403);
-    expect((await fetch(`${f.origin}/ws?orchestrationProtocol=1&wsTicket=unowned`)).status).toBe(
+    expect((await fetch(`${f.origin}/ws?orchestrationProtocol=2&wsTicket=unowned`)).status).toBe(
       403,
     );
     const evidence = JSON.stringify(await f.effects());
     expect(evidence).not.toContain(token);
-    expect(evidence).not.toContain("private");
+    expect(evidence).not.toContain("PRIVATE_TASK_CANARY");
     expect((await f.effects()).filter((e) => e.kind === "denied").map((e) => e.boundary)).toEqual([
       "auth",
       "body",
@@ -318,7 +320,7 @@ describe("D1 preview child and bounded operations", () => {
             runProcess:
               kind === "version"
                 ? never
-                : async () => ({ exitCode: 0, stdout: "0.0.43", stderr: "" }),
+                : async () => ({ exitCode: 0, stdout: "0.1.15", stderr: "" }),
             readRuntime: kind === "runtime" ? never : async () => raw,
             fetch:
               kind === "HTTP"
@@ -364,7 +366,7 @@ describe("D1 preview child and bounded operations", () => {
           : {
               runProcess: async () => ({
                 exitCode: 0,
-                stdout: kind === "stdout oversize" ? large : "0.0.43",
+                stdout: kind === "stdout oversize" ? large : "0.1.15",
                 stderr: kind === "stderr oversize" ? large : "",
               }),
             },
@@ -406,7 +408,7 @@ describe("D1 preview read resource boundaries", () => {
     await writeFile(f.runtimePath, " ".repeat(1024 * 1024 + 1));
     const r = await collectT3ReadinessPreview(
       { cwd: f.repo, context },
-      { runProcess: async () => ({ exitCode: 0, stdout: "0.0.43", stderr: "" }) },
+      { runProcess: async () => ({ exitCode: 0, stdout: "0.1.15", stderr: "" }) },
     );
     expect(stage(r, "runtime").code).toBe("T3_DISCOVERY_INVALID");
   });
@@ -430,7 +432,7 @@ describe("D1 preview read resource boundaries", () => {
     try {
       const r = await collectT3ReadinessPreview(
         { cwd: f.repo, context },
-        { runProcess: async () => ({ exitCode: 0, stdout: "0.0.43", stderr: "" }) },
+        { runProcess: async () => ({ exitCode: 0, stdout: "0.1.15", stderr: "" }) },
       );
       expect(performance.now() - start).toBeLessThan(500);
       expect(stage(r, "runtime").code).toBe("T3_DISCOVERY_INVALID");
@@ -445,7 +447,7 @@ describe("D1 preview read resource boundaries", () => {
     const r = await collectT3ReadinessPreview(
       { cwd: f.root, explicitSettings: { cli: f.cli, baseDir: f.baseDir } },
       {
-        runProcess: async () => ({ exitCode: 0, stdout: "0.0.43", stderr: "" }),
+        runProcess: async () => ({ exitCode: 0, stdout: "0.1.15", stderr: "" }),
         readRuntime: async () => raw,
         fetch: async () => Response.json(descriptor()),
       },
@@ -470,7 +472,7 @@ describe("D1 preview read resource boundaries", () => {
     expect(await f.effects()).toEqual([]);
     expect(JSON.stringify(r)).not.toContain("CANARY");
   });
-  test.each(["0.0.42", "0.0.43-beta", "bad", "00.0.43", "9007199254740992.0.0", ["0.0.43"], null])(
+  test.each(["0.1.14", "0.1.15-beta", "bad", "00.1.15", "9007199254740992.0.0", ["0.1.15"], null])(
     "independently rejects server version %s",
     async (serverVersion) => {
       const f = await fixture();
@@ -531,8 +533,8 @@ const stage = (r: { stages: { name: string; state: string; code: string }[] }, n
   r.stages.find((s) => s.name === name)!;
 const descriptor = (extra: Record<string, unknown> = {}) => ({
   environmentId: "environment-1",
-  serverVersion: "0.0.43",
-  orchestrationProtocolVersion: 1,
+  serverVersion: "0.1.15",
+  orchestrationProtocolVersion: 2,
   label: "Owned fixture",
   platform: {
     arch: process.arch === "arm64" || process.arch === "x64" ? process.arch : "other",
@@ -752,10 +754,10 @@ describe("D1 A10 preview identity recheck foundation", () => {
     await f.installMarkers();
     const publicBefore = JSON.stringify(result);
     if (kind === "CLI" || kind === "matching version tuple") {
-      await writeFile(f.cli, (await readFile(f.cli, "utf8")).replace("t3 v0.0.43", "t3 v0.0.45"));
+      await writeFile(f.cli, (await readFile(f.cli, "utf8")).replace("t3 v0.1.15", "t3 v0.1.17"));
     }
     if (kind === "server" || kind === "matching version tuple")
-      changeDescriptor({ serverVersion: "0.0.45" });
+      changeDescriptor({ serverVersion: "0.1.17" });
     if (kind === "environment") changeDescriptor({ environmentId: "environment-2" });
     if (kind.startsWith("runtime")) {
       const runtime = JSON.parse(await readFile(f.runtimePath, "utf8"));
@@ -960,13 +962,13 @@ describe("D1 bounded preview A06–A09", () => {
     expect(r.readiness).toBe("preview_passed");
   });
   test.each([
-    "0.0.43",
-    "0.0.45",
+    "0.1.15",
+    "0.1.17",
     "1.2.3",
-    "0.0.42",
-    "0.0.45-beta",
+    "0.1.14",
+    "0.1.17-beta",
     "bad",
-    "00.0.43",
+    "00.1.15",
     "9007199254740992.0.0",
   ])("A08 version %s", async (version) => {
     const f = await fixture();
@@ -975,13 +977,13 @@ describe("D1 bounded preview A06–A09", () => {
       fetch: async () => Response.json(descriptor({ serverVersion: version })),
     });
     expect(r.readiness).toBe(
-      ["0.0.43", "0.0.45", "1.2.3"].includes(version) ? "preview_passed" : "blocked",
+      ["0.1.15", "0.1.17", "1.2.3"].includes(version) ? "preview_passed" : "blocked",
     );
     expect(JSON.stringify(r)).not.toContain("CANARY");
   });
   test.each([
-    ["mismatch", { serverVersion: "0.0.45" }, "T3_VERSION_MISMATCH"],
-    ["protocol2", { orchestrationProtocolVersion: 2 }, "T3_PROTOCOL_UNSUPPORTED"],
+    ["mismatch", { serverVersion: "0.1.17" }, "T3_VERSION_MISMATCH"],
+    ["protocol3", { orchestrationProtocolVersion: 3 }, "T3_PROTOCOL_UNSUPPORTED"],
     ["missing protocol", { orchestrationProtocolVersion: undefined }, "T3_PROTOCOL_UNSUPPORTED"],
     ["id", { environmentId: "CANARY/invalid" }, "T3_ENVIRONMENT_INVALID"],
     ["platform", { platform: { os: "other" } }, "T3_ENVIRONMENT_INVALID"],

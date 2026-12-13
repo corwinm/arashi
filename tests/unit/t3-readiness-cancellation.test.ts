@@ -449,12 +449,7 @@ describe("Task4.5 bounded owned cancellation", () => {
       }
     }
     vi.stubGlobal("WebSocket", Peer);
-    const pending = readT3Config(
-      "http://127.0.0.1",
-      "PRIVATE",
-      async () => ({ ticket: "ticket" }),
-      { boundedRead: true },
-    );
+    const pending = readT3Config("http://127.0.0.1", "PRIVATE", async () => ({ ticket: "ticket" }));
     const assertion = expect(pending).rejects.toMatchObject({ code: "T3_CATALOG_UNAVAILABLE" });
     await Promise.resolve();
     await vi.advanceTimersByTimeAsync(15_250);
@@ -477,8 +472,8 @@ async function readFixture() {
   };
   const descriptor = {
     environmentId: "environment-1",
-    serverVersion: "0.0.43",
-    orchestrationProtocolVersion: 1,
+    serverVersion: "0.1.15",
+    orchestrationProtocolVersion: 2,
     platform: { os: process.platform, arch: process.arch },
     capabilities: { repositoryIdentity: true, connectionProbe: true },
   };
@@ -499,7 +494,7 @@ async function readFixture() {
       if (!["revoke", "list"].includes(name)) await step(name);
       else calls.push(name);
       return name === "version"
-        ? output("t3 v0.0.43")
+        ? output("t3 v0.1.15")
         : name === "issue"
           ? issued
           : output(name === "list" ? "[]" : "");
@@ -538,6 +533,8 @@ async function readFixture() {
             : name === "ticket"
               ? { ticket: error === "ticket" ? [] : "ticket" }
               : {
+                  schemaVersion: 1,
+                  archivedThreads: [],
                   snapshotSequence: 0,
                   projects: [],
                   threads: [],

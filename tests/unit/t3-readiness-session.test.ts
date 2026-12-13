@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, realpath, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -362,7 +362,7 @@ describe("owned session foundation", () => {
     expect(result.failure?.code).toBe("T3_HANDOFF_FAILED");
   });
   test("real owned executable and loopback read enforce direct argv/profile/exact revoke", async () => {
-    const root = await mkdtemp(join(tmpdir(), "owned-session-"));
+    const root = await realpath(await mkdtemp(join(tmpdir(), "owned-session-")));
     roots.push(root);
     const cli = join(root, "fake-t3.cjs");
     const ledger = join(root, "ledger.jsonl");
@@ -462,8 +462,8 @@ const authDescriptor = () => ({
 const readShape = () => {
   const descriptor = {
     environmentId: "environment-1",
-    serverVersion: "0.0.43",
-    orchestrationProtocolVersion: 1,
+    serverVersion: "0.1.15",
+    orchestrationProtocolVersion: 2,
     platform: { os: process.platform, arch: process.arch },
     capabilities: { repositoryIdentity: true, connectionProbe: true },
   };
@@ -487,6 +487,8 @@ const readShape = () => {
     },
     catalog: { environment: descriptor, auth: authDescriptor(), providers: [], settings: {} },
     shell: {
+      schemaVersion: 1,
+      archivedThreads: [],
       snapshotSequence: 0,
       projects: [],
       threads: [],
@@ -635,12 +637,12 @@ describe("Task4.4 authenticated read foundation", () => {
         if (kind === "CLI")
           await writeFile(
             f.cli,
-            (await readFile(f.cli, "utf8")).replace("t3 v0.0.43", "t3 v0.0.45"),
+            (await readFile(f.cli, "utf8")).replace("t3 v0.1.15", "t3 v0.1.17"),
           );
         if (kind === "server")
           await f.configureReadFoundation({
             ...shape,
-            descriptor: { ...shape.descriptor, serverVersion: "0.0.45" },
+            descriptor: { ...shape.descriptor, serverVersion: "0.1.17" },
           });
         if (kind === "environment")
           await f.configureReadFoundation({

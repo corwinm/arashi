@@ -61,13 +61,13 @@ describe("issue392 A13 inherited selected native environment resolution", () => 
       const dependencies: T3NativeDependencies = {
         runProcess: async (command, options) => {
           calls.push({ command: [...command], cwd: options.cwd });
-          return { exitCode: 0, stderr: "RAW-CANARY", stdout: "t3 v0.0.43" };
+          return { exitCode: 0, stderr: "RAW-CANARY", stdout: "t3 v0.1.15" };
         },
         fetch: (async () =>
           Response.json({
             environmentId: "environment-1",
-            serverVersion: "0.0.43",
-            orchestrationProtocolVersion: 1,
+            serverVersion: "0.1.15",
+            orchestrationProtocolVersion: 2,
             platform: { os: process.platform === "win32" ? "windows" : process.platform },
           })) as typeof fetch,
       };
@@ -215,14 +215,14 @@ describe("issue392 A15 actual inherited official preflight failure inventory", (
         );
       const version = (side: string) =>
         kind === "old-" + side
-          ? "0.0.42"
+          ? "0.1.14"
           : kind === "prerelease-" + side
-            ? "0.0.43-nightly"
+            ? "0.1.15-nightly"
             : kind === "malformed-" + side
               ? "RAW-TOKEN-CANARY"
               : kind === "version-mismatch" && side === "CLI"
-                ? "0.0.44"
-                : "0.0.43";
+                ? "0.1.16"
+                : "0.1.15";
       const deps: T3NativeDependencies = {
         runProcess: async (command) => {
           (commands as string[][]).push([...command]);
@@ -249,18 +249,19 @@ describe("issue392 A15 actual inherited official preflight failure inventory", (
             return Response.json({
               environmentId: "environment-1",
               serverVersion: version("server"),
-              orchestrationProtocolVersion: kind === "protocol-change" ? 2 : 1,
+              orchestrationProtocolVersion: kind === "protocol-change" ? 1 : 2,
               platform: { os: process.platform === "win32" ? "windows" : process.platform },
             });
           if (path.endsWith("session"))
             return Response.json({
               authenticated: true,
+              sessionMethod: "bearer-access-token",
               scopes:
                 kind === "missing-scopes"
                   ? ["orchestration:read"]
                   : ["orchestration:read", "orchestration:operate"],
             });
-          if (path.endsWith("snapshot"))
+          if (path.endsWith("projects"))
             return Response.json(
               kind === "snapshot" ? { projects: null, threads: [] } : { projects: [], threads: [] },
             );

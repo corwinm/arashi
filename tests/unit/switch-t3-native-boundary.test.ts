@@ -21,7 +21,7 @@ async function nativeProcesses() {
         exitCode: 0,
         stderr: "session-output-canary",
         stdout: command.includes("--version")
-          ? "t3 v0.0.43"
+          ? "t3 v0.1.15"
           : command.includes("issue")
             ? JSON.stringify({ token: "token-canary", sessionId: "session-1" })
             : "revoked",

@@ -16,12 +16,8 @@ const boundaries = [
 ];
 const evidenceKinds = ["present", "missing", "changed", "deleted"];
 test.each(
-  ["project", "thread"].flatMap((stage) =>
-    boundaries.flatMap((boundary) =>
-      evidenceKinds.map((evidence) => ({ boundary, evidence, stage })),
-    ),
-  ),
-)("A22 $stage $boundary saved IDs $evidence", async ({ stage, boundary, evidence }) => {
+  boundaries.flatMap((boundary) => evidenceKinds.map((evidence) => ({ boundary, evidence }))),
+)("A22 project $boundary saved IDs $evidence", async ({ boundary, evidence }) => {
   const f = await switchFixture(roots);
   let hit = false;
   if (
@@ -30,7 +26,7 @@ test.each(
     )
   ) {
     const update =
-      stage +
+      "project" +
       (boundary === "before-marker" || boundary === "marker-before-send"
         ? "-requesting"
         : "-confirmed");
@@ -42,7 +38,7 @@ test.each(
       }
     };
   } else {
-    f.fail(stage + ".create", boundary === "during-request" ? "before" : "after");
+    f.fail("project.create", boundary === "during-request" ? "before" : "after");
     hit = true;
   }
   await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
@@ -54,7 +50,7 @@ test.each(
     projectId: saved.native.projectId,
     threadId: saved.native.threadId,
   };
-  expect(saved.preparation[stage]).toBe(
+  expect(saved.preparation.project).toBe(
     boundary === "before-marker"
       ? "not-attempted"
       : boundary === "after-confirmed"
@@ -62,34 +58,25 @@ test.each(
         : "requesting",
   );
   delete f.dependencies.receiptProbe;
-  const entries = stage === "project" ? f.projects : f.threads;
+  const entries = f.projects;
   entries.splice(0);
   if (evidence !== "missing") {
-    entries.push(
-      stage === "project"
-        ? {
-            id: ids.projectId,
-            workspaceRoot: evidence === "changed" ? "/other" : f.input.workspacePath,
-            deletedAt: evidence === "deleted" ? "deleted" : null,
-          }
-        : {
-            id: ids.threadId,
-            projectId: evidence === "changed" ? "other" : ids.projectId,
-            worktreePath: null,
-            deletedAt: evidence === "deleted" ? "deleted" : null,
-          },
-    );
+    entries.push({
+      id: ids.projectId,
+      workspaceRoot: evidence === "changed" ? "/other" : f.input.workspacePath,
+      deletedAt: evidence === "deleted" ? "2026-01-01T00:00:00Z" : null,
+    });
   }
   const before = f.commands.length;
   if (evidence === "present" || (evidence === "missing" && boundary === "before-marker")) {
     const result = await dispatchT3Handoff(f.input);
     expect(result).toMatchObject({ native: ids, status: "succeeded" });
-    const creates = f.commands.slice(before).filter((v) => v.type === stage + ".create");
+    const creates = f.commands.slice(before).filter((v) => v.type === "project.create");
     expect(creates).toHaveLength(evidence === "missing" ? 1 : 0);
     for (const command of creates) {
-      expect(command[stage + "Id"]).toBe(stage === "project" ? ids.projectId : ids.threadId);
+      expect(command.projectId).toBe(ids.projectId);
     }
-    expect(f.commands.filter((v) => v.type === "thread.turn.start")).toHaveLength(1);
+    expect(f.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
   } else {
     await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
     expect(f.commands).toHaveLength(before);
@@ -107,27 +94,24 @@ test.each(
 )("A23 distinct $failure saved message=$present", async ({ failure, present }) => {
   const f = await switchFixture(roots);
   // Timeout and abort occur after remote acceptance with their distinct transport causes.
-  const fetchOriginal = f.dependencies.fetch!;
-  f.dependencies.fetch = (async (url, init) => {
-    const result = await fetchOriginal(url, init);
-    if (init?.body && JSON.parse(String(init.body)).type === "thread.turn.start") {
-      if (!present) {
-        f.messages.splice(0);
-      }
-      if (failure === "timeout" || failure === "abort") {
-        throw new DOMException("redacted", failure === "timeout" ? "TimeoutError" : "AbortError");
-      }
-      if (failure === "malformed") {
-        return Response.json({ invalid: true });
-      }
-      return Response.json({ denied: true }, { status: 403 });
+  const launch = f.dependencies.launchThread!;
+  f.dependencies.launchThread = async (payload) => {
+    await launch(payload);
+    if (!present) {
+      f.messages.splice(0);
     }
-    return result;
-  }) as typeof fetch;
+    if (failure === "timeout" || failure === "abort") {
+      throw new DOMException("redacted", failure === "timeout" ? "TimeoutError" : "AbortError");
+    }
+    if (failure === "malformed") {
+      return { invalid: true };
+    }
+    throw new Error("denied");
+  };
   await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
     result: { status: "indeterminate" },
   });
-  f.dependencies.fetch = fetchOriginal;
+  f.dependencies.launchThread = launch;
   if (present) {
     await expect(dispatchT3Handoff(f.input)).resolves.toMatchObject({ status: "succeeded" });
   } else {
@@ -139,5 +123,5 @@ test.each(
       code: "T3_UNRESOLVED_HANDOFF",
     });
   }
-  expect(f.commands.filter((v) => v.type === "thread.turn.start")).toHaveLength(1);
+  expect(f.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
 });

@@ -61,8 +61,8 @@ test("A20 distinct checkout concurrent locks are independent in same repository"
     resume();
     await owner.catch(() => {});
   }
-  expect(a.commands.filter((v) => v.type === "thread.turn.start")).toHaveLength(1);
-  expect(b.commands.filter((v) => v.type === "thread.turn.start")).toHaveLength(1);
+  expect(a.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
+  expect(b.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
 });
 test("A20 A26 unassignable root temp protects both distinct checkout keys", async () => {
   const { a, b } = await pair();
@@ -129,6 +129,6 @@ test.each(
       release();
       await owner.catch(() => undefined);
     }
-    expect(f.commands.filter((v) => v.type === "thread.turn.start")).toHaveLength(1);
+    expect(f.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
   },
 );

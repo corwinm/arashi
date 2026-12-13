@@ -26,8 +26,8 @@ const auth = {
 };
 const descriptor = {
   environmentId: "fixture-environment",
-  serverVersion: "0.0.43",
-  orchestrationProtocolVersion: 1,
+  serverVersion: "0.1.15",
+  orchestrationProtocolVersion: 2,
   platform: { os: process.platform, arch: process.arch },
   capabilities: { repositoryIdentity: true, connectionProbe: true },
 };
@@ -58,7 +58,7 @@ const root=process.env.FIXTURE_ROOT; const a=process.argv.slice(2); const op=a[0
 const expected=op==='version'?['--version']:op==='issue'?['auth','session','issue','--base-dir',root,'--ttl','5m','--label','Arashi readiness','--json']:op==='revoke'?['auth','session','revoke','owned-session','--base-dir',root]:['auth','session','list','--base-dir',root,'--json'];
 if(JSON.stringify(a)!==JSON.stringify(expected)||process.cwd()!==root||process.env.T3CODE_HOME!==root||process.env.ARASHI_DIRECTIVE_FILE)process.exit(9);
 appendFileSync(root+'/ledger.jsonl',JSON.stringify({operation:op,argv:a,cwd:process.cwd(),envKeys:Object.keys(process.env).sort()})+'\\n');
-if(op==='version') console.log('t3 v0.0.43');
+if(op==='version') console.log('t3 v0.1.15');
 if(op==='issue'){writeFileSync(root+'/active.json',JSON.stringify({sessionId:'owned-session',token:'PRIVATE_TOKEN'}));console.log(JSON.stringify({sessionId:'owned-session',token:'PRIVATE_TOKEN'}));}
 if(op==='revoke')writeFileSync(root+'/active.json','null');
 if(op==='list')console.log(readFileSync(root+'/active.json','utf8')==='null'?'[]':JSON.stringify([{sessionId:'owned-session',method:'bearer-access-token',scopes:['orchestration:read'],subject:'PRIVATE_SUBJECT',client:{deviceType:'bot'},connected:false,issuedAt:'2026-10-04T11:00:00Z',expiresAt:'2026-10-04T12:00:00Z',lastConnectedAt:null}]));
@@ -105,7 +105,14 @@ if (process.argv[2] === "child") {
         scopes: ["orchestration:read"],
         sessionMethod: "bearer-access-token",
       },
-      shell: { snapshotSequence: 0, projects: [], threads: [], updatedAt: "2026-10-04T12:00:00Z" },
+      shell: {
+        schemaVersion: 1,
+        archivedThreads: [],
+        snapshotSequence: 0,
+        projects: [],
+        threads: [],
+        updatedAt: "2026-10-04T12:00:00Z",
+      },
     }),
   );
   const server = spawn(
@@ -185,7 +192,7 @@ if (process.argv[2] === "child") {
           origin,
           "PRIVATE_TOKEN",
           t3Http(origin, "PRIVATE_TOKEN", { readiness: controls() }),
-          { boundedRead: true, readiness: controls() },
+          { readiness: controls() },
         ),
       );
       await until(() => peer("ws-close"), 1000);
