@@ -264,3 +264,21 @@ test("disabled T3 cd returns the ordinary execution object", async () => {
   });
   expect(native.preflight).not.toHaveBeenCalled();
 });
+
+test("unavailable accepted thread preserves dispatch and does not suggest navigating to it", async () => {
+  const result = acceptedHandoff(f.input.workspacePath);
+  const out = await invokeSwitch(
+    "executor",
+    f.input.workspacePath,
+    { path: true, t3: "Task", json: true },
+    {
+      dispatchT3Handoff: vi
+        .fn()
+        .mockRejectedValue(new T3HandoffError("T3_THREAD_UNAVAILABLE", "Unavailable.", {}, result)),
+    },
+  );
+  const handoff = jsonDetails(out).t3Handoff as ReturnType<typeof acceptedHandoff>;
+  expect(handoff.dispatch.status).toBe("succeeded");
+  expect(handoff.retry.guidance).toContain("could not be verified");
+  expect(handoff.retry.guidance).not.toContain("Manually select");
+});

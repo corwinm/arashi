@@ -325,16 +325,18 @@ export async function readT3Config(
   request: ReturnType<typeof t3Http>,
   options: { readiness?: T3ReadControls } = {},
 ): Promise<JsonObject> {
-  return t3Rpc(origin, request, "server.getConfig", {}, options);
+  const invoke = await prepareT3Rpc(origin, request, "server.getConfig", {}, options);
+  return invoke();
 }
 
-export async function t3Rpc(
+/** Acquire the ticket before the caller records a potentially submitted launch. */
+export async function prepareT3Rpc(
   origin: string,
   request: ReturnType<typeof t3Http>,
   tag: "server.getConfig" | "orchestration.launchThread",
   payload: JsonObject,
   options: { readiness?: T3ReadControls } = {},
-): Promise<JsonObject> {
+): Promise<() => Promise<JsonObject>> {
   const ticket = await request("/api/auth/websocket-ticket", {});
   if (!identifier(ticket.ticket))
     return fail("T3_RESPONSE_INVALID", "T3 omitted its WebSocket ticket.");
@@ -450,9 +452,10 @@ export async function t3Rpc(
       signal?.addEventListener("abort", abort, { once: true });
       if (signal?.aborted) abort();
     });
-  return options.readiness
-    ? runT3Read(options.readiness, socketRead, { timeoutCode: "T3_CATALOG_UNAVAILABLE" })
-    : socketRead();
+  return () =>
+    options.readiness
+      ? runT3Read(options.readiness, socketRead, { timeoutCode: "T3_CATALOG_UNAVAILABLE" })
+      : socketRead();
 }
 
 /** Internal lifecycle evidence, not public diagnostic output. No credential/ID is retained. */

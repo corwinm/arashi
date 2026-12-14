@@ -770,7 +770,10 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
               "Native handoff failed. Reconcile the saved IDs before retrying.",
             );
       if (!accepted(receipt)) {
-        receipt.status = receipt.native!.phase === "preparing" ? "failed" : "indeterminate";
+        receipt.status =
+          receipt.native!.phase === "preparing" && receipt.preparation.project !== "requesting"
+            ? "failed"
+            : "indeterminate";
         receipt.dispatch = { status: receipt.status };
         receipt.error = { code: known.code, message: known.message };
         await save("failure");

@@ -577,7 +577,10 @@ async function executeSwitchSelected(
       const unknownBlockingIntent =
         !result &&
         Boolean(code && /^T3_(?:HANDOFF_LOCKED|UNRESOLVED_HANDOFF|RECEIPT_|LOCK_)/u.test(code));
-      if (!result && code === "T3_HANDOFF_LOCKED") {
+      if (code === "T3_THREAD_UNAVAILABLE") {
+        output.retry.guidance =
+          "The task was accepted, but the saved thread could not be verified. Check the original T3 environment. Do not resubmit the task.";
+      } else if (!result && code === "T3_HANDOFF_LOCKED") {
         output.retry.guidance =
           "Preserve the shared lock. Confirm its owner has stopped and reconcile saved native evidence before manual lock removal; do not bypass it with another intent.";
       } else if (!result && code && /^T3_(?:UNRESOLVED_HANDOFF|RECEIPT_|LOCK_)/u.test(code)) {

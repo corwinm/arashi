@@ -9,7 +9,7 @@ import {
   record,
   records,
   resolveT3Selection,
-  t3Rpc,
+  prepareT3Rpc,
   type JsonObject,
   type T3NativeEnvironment,
   type T3NativeDependencies,
@@ -23,18 +23,21 @@ function uncertain(): never {
   );
 }
 
+function matchesThread(response: JsonObject, receipt: T3HandoffReceipt) {
+  const thread = record(record(response.projection).thread);
+  return (
+    thread.id === receipt.native!.threadId &&
+    thread.projectId === receipt.native!.projectId &&
+    thread.worktreePath === null &&
+    thread.deletedAt === null
+  );
+}
+
 /** Both the launch response and the HTTP detail snapshot carry a v2 projection. */
 function verifyProjection(response: JsonObject, receipt: T3HandoffReceipt) {
-  const { threadId, projectId, messageId } = receipt.native!;
+  if (!matchesThread(response, receipt)) uncertain();
+  const { threadId, messageId } = receipt.native!;
   const projection = record(response.projection);
-  const thread = record(projection.thread);
-  if (
-    thread.id !== threadId ||
-    thread.projectId !== projectId ||
-    thread.worktreePath !== null ||
-    thread.deletedAt !== null
-  )
-    uncertain();
   const messages = records(projection.messages).filter((message) => message.id === messageId);
   if (messages.length !== 1 || messages[0]!.role !== "user" || messages[0]!.threadId !== threadId)
     uncertain();
@@ -85,7 +88,16 @@ export async function launchT3Task(
     receipt.project = { created: receipt.project.created ?? false, id: ids.projectId, title: null };
     preparation.project = "confirmed";
   }
-  if (ids.phase === "accepted") return;
+  if (ids.phase === "accepted") {
+    // Historical acceptance survives retention of only a partial message history.
+    const detail = await request("/api/orchestration/threads/" + ids.threadId).catch(() => null);
+    if (!detail || !matchesThread(detail, receipt))
+      throw new T3HandoffError(
+        "T3_THREAD_UNAVAILABLE",
+        "T3 accepted the task, but the saved thread is unavailable or no longer matches this project. No task was resent.",
+      );
+    return;
+  }
   if (ids.phase === "submitting") {
     const detail = await request("/api/orchestration/threads/" + ids.threadId);
     verifyProjection(detail, receipt);
@@ -159,7 +171,13 @@ export async function launchT3Task(
     if (!project) {
       preparation.project = "requesting";
       await save("project-requesting");
-      await recheck();
+      try {
+        await recheck();
+      } catch (error) {
+        // The caller persists the failed state. Never roll back after a request starts.
+        preparation.project = "not-attempted";
+        throw error;
+      }
       const created = await request("/api/projects/mutate", {
         type: "project.create",
         commandId: "arashi-project-" + ids.projectId,
@@ -181,10 +199,6 @@ export async function launchT3Task(
       preparation.project = "confirmed";
       await save("project-confirmed");
     }
-    preparation.thread = "requesting";
-    ids.phase = "submitting";
-    await save("submitting");
-    await recheck();
     const payload = {
       commandId: "arashi-turn-" + ids.messageId,
       threadId: ids.threadId,
@@ -196,9 +210,21 @@ export async function launchT3Task(
       workspaceStrategy: { type: "root" },
       initialMessage: { messageId: ids.messageId, text: prompt, attachments: [] },
     };
-    const result = await (dependencies.launchThread
-      ? dependencies.launchThread(payload)
-      : t3Rpc(environment.origin, request, "orchestration.launchThread", payload));
+    const launch = dependencies.launchThread;
+    const invoke = launch
+      ? () => launch(payload)
+      : await prepareT3Rpc(environment.origin, request, "orchestration.launchThread", payload);
+    preparation.thread = "requesting";
+    ids.phase = "submitting";
+    await save("submitting");
+    try {
+      await recheck();
+    } catch (error) {
+      preparation.thread = "not-attempted";
+      ids.phase = "preparing";
+      throw error;
+    }
+    const result = await invoke();
     if (result.threadId !== ids.threadId || result.resumed !== false) uncertain();
     verifyProjection(result, receipt);
   }

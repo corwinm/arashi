@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { afterEach, expect, test } from "vitest";
 import { dispatchT3Handoff } from "../../src/lib/t3-handoff.ts";
-import { switchFixture } from "../helpers/switch-t3-intent.ts";
+import { git, switchFixture } from "../helpers/switch-t3-intent.ts";
 const roots: string[] = [];
 afterEach(async () =>
   Promise.all(roots.splice(0).map((path) => rm(path, { force: true, recursive: true }))),
@@ -124,4 +124,61 @@ test.each(
     });
   }
   expect(f.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
+});
+
+test.each(["missing", "deleted", "moved"])(
+  "accepted replay reports a %s thread without erasing acceptance",
+  async (kind) => {
+    const f = await switchFixture(roots);
+    const accepted = await dispatchT3Handoff(f.input);
+    const saved = await f.receipt();
+    if (kind === "missing") f.threads.length = 0;
+    else if (kind === "deleted") f.threads[0]!.deletedAt = "2026-01-01T00:00:00Z";
+    else f.threads[0]!.projectId = "other";
+    await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+      code: "T3_THREAD_UNAVAILABLE",
+      result: { status: "succeeded", native: accepted.native },
+    });
+    expect(await f.receipt()).toEqual(saved);
+    expect(f.commands).toHaveLength(2);
+  },
+);
+
+test.each(["project-requesting", "submitting"])(
+  "local checkout change at %s permits a restored intent to continue",
+  async (stage) => {
+    const f = await switchFixture(roots);
+    f.dependencies.receiptProbe = async (name, boundary) => {
+      if (name === stage && boundary === 6)
+        await git(f.input.workspacePath, "switch", "-c", "changed");
+    };
+    await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+      result: { status: "failed" },
+    });
+    const saved = await f.receipt();
+    expect(saved.native.phase).toBe("preparing");
+    expect(saved.preparation).toEqual({
+      project: stage === "submitting" ? "confirmed" : "not-attempted",
+      thread: "not-attempted",
+    });
+    expect(f.commands).toHaveLength(stage === "submitting" ? 1 : 0);
+    delete f.dependencies.receiptProbe;
+    await git(f.input.workspacePath, "switch", "main");
+    await expect(dispatchT3Handoff(f.input)).resolves.toMatchObject({
+      status: "succeeded",
+      thread: { id: saved.native.threadId },
+    });
+    expect(f.commands.map((c) => c.type)).toEqual(["project.create", "orchestration.launchThread"]);
+  },
+);
+
+test("lost project acknowledgement is indeterminate until the saved project is found", async () => {
+  const f = await switchFixture(roots);
+  f.fail("project.create", "after");
+  await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+    result: { status: "indeterminate" },
+  });
+  expect((await f.receipt()).preparation.project).toBe("requesting");
+  await expect(dispatchT3Handoff(f.input)).resolves.toMatchObject({ status: "succeeded" });
+  expect(f.commands.map((c) => c.type)).toEqual(["project.create", "orchestration.launchThread"]);
 });

@@ -1,5 +1,15 @@
 import { nativeConfig, nativeEnvironment } from "../helpers/t3-native.ts";
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -790,4 +800,42 @@ describe("protocol 2 launch boundary", () => {
     });
     expect(f.commands).toHaveLength(2);
   });
+});
+
+test("launch ticket failure leaves the confirmed project retryable without duplicate writes", async () => {
+  const f = await handoffFixture();
+  const launch = f.input.dependencies.launchThread!;
+  delete f.input.dependencies.launchThread;
+  const original = f.input.dependencies.fetch!;
+  f.input.dependencies.fetch = (async (url, init) =>
+    String(url).endsWith("/websocket-ticket")
+      ? new Response(null, { status: 503 })
+      : original(url, init)) as typeof fetch;
+  await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+    code: "T3_HTTP_FAILED",
+    result: { status: "failed", retry: { safe: true }, native: { phase: "preparing" } },
+  });
+  expect(f.commands).toHaveLength(1);
+  f.input.dependencies.launchThread = launch;
+  await expect(dispatchT3Handoff(f.input)).resolves.toMatchObject({ status: "succeeded" });
+  expect(f.commands.map((c) => c.type)).toEqual(["project.create", "orchestration.launchThread"]);
+});
+
+test("create retries after restoring a checkout rejected before project mutation", async () => {
+  const f = await handoffFixture();
+  const path = f.input.workspacePath;
+  const moved = path + "-moved";
+  const original = f.input.dependencies.getConfig!;
+  f.input.dependencies.getConfig = async (...args) => {
+    await rename(path, moved);
+    return original(...args);
+  };
+  await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
+    result: { status: "failed", retry: { safe: true } },
+  });
+  expect(f.commands).toEqual([]);
+  await rename(moved, path);
+  f.input.dependencies.getConfig = original;
+  await expect(dispatchT3Handoff(f.input)).resolves.toMatchObject({ status: "succeeded" });
+  expect(f.commands.map((c) => c.type)).toEqual(["project.create", "orchestration.launchThread"]);
 });
