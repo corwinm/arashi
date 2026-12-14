@@ -802,3 +802,23 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
   }
   return result!;
 }
+
+export async function readHandoffNamespace(workspace: string, dependencies: T3HandoffDependencies) {
+  const identity = await switchGitIdentity(workspace);
+  const path = await t3ReceiptPath(workspace, dependencies);
+  await validateRoot(path, dependencies);
+  const create = await readReceipt(path);
+  if (create && create.workspacePath !== workspace)
+    failure("T3_RECEIPT_INVALID", "Mismatched create checkout.");
+  const switches = await switchReceipts(workspace, path, identity, dependencies);
+  const lockPath = path + ".lock";
+  return {
+    identity,
+    lockPath,
+    locked: Boolean(await metadata(lockPath)),
+    entries: [
+      ...(create ? [{ intent: null, receipt: create }] : []),
+      ...switches.map((receipt) => ({ intent: receipt.intentId, receipt })),
+    ],
+  };
+}

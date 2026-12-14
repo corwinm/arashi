@@ -1,3 +1,4 @@
+import { navigation } from "../lib/t3-navigation.ts";
 import { realpath } from "node:fs/promises";
 import { mergeT3Settings } from "../lib/t3-settings.ts";
 import type { T3Settings } from "../lib/t3-settings.ts";
@@ -72,6 +73,7 @@ export interface SwitchCommandOptions {
   t3?: boolean | string;
   promptFile?: string;
   permission?: string;
+  t3Open?: boolean;
   t3BaseDir?: string;
   t3Cli?: string;
   t3Provider?: string;
@@ -235,6 +237,10 @@ export function createCommand(): Command {
       "Read the exact UTF-8 task once from invocation CWD; requires --t3",
     )
     .addOption(permissionOption)
+    .option(
+      "--t3-open",
+      "Request the hosted thread link in the default browser after acceptance (requires --t3)",
+    )
     .option("--t3-base-dir <path>", "Official local T3 data directory; requires --t3")
     .option("--t3-cli <path>", "Official T3 command name or absolute executable; requires --t3")
     .option(
@@ -660,7 +666,8 @@ async function executeSwitchSelected(
       }
       throw normalizedError;
     }
-    details.t3Handoff = renderHandoff(handoff);
+    const target = await navigation(handoff, options.t3Open === true);
+    details.t3Handoff = { ...renderHandoff(handoff), navigation: target };
     if (options.json) {
       writeJsonEnvelope(createJsonSuccessEnvelope("switch", details));
       return SUCCESS_EXIT_CODE;
@@ -672,6 +679,7 @@ async function executeSwitchSelected(
     info(
       `Permission: ${output.permission}; intent: ${intentId}; environment: ${output.environment.id ?? "unknown"}; project: ${output.project.id ?? "unknown"}; thread: ${output.thread.id ?? "unknown"}; message: ${output.native?.messageId ?? "unknown"}`,
     );
+    if (target.url) info("Thread link: " + target.url + " (browser: " + target.reveal + ")");
     info(output.retry.guidance);
     return SUCCESS_EXIT_CODE;
   }
@@ -1057,6 +1065,7 @@ const validateSwitchOptions = (options: SwitchCommandOptions): void => {
       "t3Model",
       "t3Effort",
       "t3Intent",
+      "t3Open",
     ].some((key) => options[key as keyof SwitchCommandOptions] !== undefined)
   ) {
     throw new T3HandoffError("T3_OPTIONS_REQUIRE_T3", "T3-only options require explicit --t3.");
@@ -1345,7 +1354,7 @@ function sanitizedHandoff(result: T3HandoffResult): T3HandoffResult {
         result.adapterVersion === "1"
           ? "Reconcile this legacy T3 receipt manually. Automatic retry is blocked."
           : result.dispatch.status === "succeeded"
-            ? "Task accepted. Manually select the reported native project/thread; no UI opened. Preserve acceptance and saved IDs; retries reconcile acceptance without resubmitting."
+            ? "Task accepted. Use the reported project/thread in a connected client. Preserve acceptance and saved IDs; retries reconcile acceptance without resubmitting."
             : result.native?.phase === "preparing"
               ? "Reconcile saved preparation IDs using official project/thread evidence. A retry may start the task once T3 confirms the exact project; never bypass uncertainty with a fresh intent."
               : "Retry only for read-only reconciliation of the saved user message in the original environment. An uncertain submission is never resent; never bypass it with a fresh intent.",

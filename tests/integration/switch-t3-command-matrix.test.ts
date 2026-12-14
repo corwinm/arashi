@@ -486,6 +486,7 @@ describe("issue392 A08 all configured/personal modes and contexts", () => {
 describe("issue392 A09 unsupported create-only CLI flags", () => {
   const supported = new Set([
     "--t3",
+    "--t3-open",
     "--prompt-file",
     "--permission",
     "--t3-base-dir",
@@ -814,6 +815,11 @@ describe("issue392 A27 truthful command outcomes and one JSON envelope", () => {
           ui: { mode: "none", status: "skipped" },
           permission: "full-access",
         });
+        if (expectedExit === 0)
+          expect(details.t3Handoff.navigation).toEqual({
+            url: "https://app.t3.codes/threads/environment-1/thread-1",
+            reveal: "skipped",
+          });
         if (stage === "prerequisite") {
           expect(details.t3Handoff.environment.id).toBeNull();
           expect(details.t3Handoff.project.id).toBeNull();

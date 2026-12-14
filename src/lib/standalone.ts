@@ -322,6 +322,7 @@ export async function createStandaloneWorktree(
   dryRun = false,
   options: {
     createBasePlan?: CreateBaseResolutionPlan;
+    reuseDestination?: (path: string) => boolean;
     hookInputMode?: HookInputMode;
     quiet?: boolean;
     skipHooks?: boolean;
@@ -389,7 +390,8 @@ export async function createStandaloneWorktree(
   }
   const ownedParents = await missingDestinationParents(worktreesBase, destination);
   const hookOutcomes: LifecycleHookOutcome[] = [];
-  if (!dryRun) {
+  const reusedCheckout = options.reuseDestination?.(destination) ?? false;
+  if (!dryRun && !reusedCheckout) {
     if (options.skipHooks !== true) {
       await preflightStandaloneGlobalHooks(
         context,
@@ -417,6 +419,7 @@ export async function createStandaloneWorktree(
       }
       throw error;
     }
+    let added = false;
     try {
       await exec(
         localBranchExists
@@ -428,6 +431,7 @@ export async function createStandaloneWorktree(
               : ["worktree", "add", "-b", branch, destination],
         context.mainRoot,
       );
+      added = true;
       hookOutcomes.push(
         ...(await runStandaloneGlobalHooks(
           context,
@@ -441,12 +445,14 @@ export async function createStandaloneWorktree(
         )),
       );
     } catch (error) {
-      try {
-        await exec(["worktree", "remove", "--force", destination], context.mainRoot);
-      } catch {
-        // The worktree may not have been created.
-      }
-      if (!localBranchExists) {
+      // A failed add may have collided with another invocation. Never remove its checkout.
+      if (added)
+        try {
+          await exec(["worktree", "remove", "--force", destination], context.mainRoot);
+        } catch {
+          // The worktree may not have been created.
+        }
+      if (added && !localBranchExists) {
         try {
           await exec(["branch", "-D", branch], context.mainRoot);
         } catch {
@@ -467,6 +473,7 @@ export async function createStandaloneWorktree(
     }
   }
   return {
+    ...(reusedCheckout ? { reusedCheckout } : {}),
     branchName: branch,
     branchSource,
     targetAction: localBranchExists ? ("reused" as const) : ("created" as const),

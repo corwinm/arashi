@@ -10,6 +10,8 @@ import { exec } from "./git.ts";
 import {
   dispatchSwitchT3Handoff,
   checkSwitchT3SiblingsForCreate,
+  revalidateSwitchGitIdentity,
+  type SwitchGitIdentity,
   type SwitchT3Descriptor,
 } from "./switch-t3-handoff.ts";
 import {
@@ -91,6 +93,7 @@ export interface T3ProcessResult {
 }
 
 export interface T3HandoffResult {
+  navigation?: { url: string | null; reveal: string };
   status: T3HandoffStatus;
   bridgeVersion?: string; // Present only in bridge-era receipts.
   adapterVersion?: "1" | "2";
@@ -633,6 +636,8 @@ export const dispatchT3Handoff = async (input: {
   workspacePath: string;
   dependencies?: T3HandoffDependencies;
   switch?: SwitchT3Descriptor;
+  selected?: SwitchGitIdentity;
+  requireReceipt?: boolean;
 }): Promise<T3HandoffResult> => {
   if (input.switch)
     return dispatchSwitchT3Handoff(input as typeof input & { switch: SwitchT3Descriptor });
@@ -667,6 +672,11 @@ export const dispatchT3Handoff = async (input: {
   const execute = async (): Promise<T3HandoffResult> => {
     await checkSwitchT3SiblingsForCreate(workspacePath, dependencies);
     const existing = await readReceipt(receiptPath);
+    if (input.requireReceipt && (!existing || existing.branch !== input.branch))
+      throw new T3HandoffError(
+        "T3_RECEIPT_REQUIRED",
+        "Standalone reuse requires the original create receipt on this branch. Use switch for an independent existing checkout.",
+      );
     if (existing && existing.workspacePath !== workspacePath) {
       throw new T3HandoffError(
         "T3_RECEIPT_INVALID",
@@ -798,6 +808,8 @@ export const dispatchT3Handoff = async (input: {
             input.request.prompt,
             save,
             async () => {
+              if (input.selected)
+                await revalidateSwitchGitIdentity(workspacePath, input.selected, input.branch);
               if ((await realpath(workspacePath)) !== workspacePath)
                 throw new T3HandoffError(
                   "T3_WORKSPACE_CHANGED",
@@ -808,7 +820,7 @@ export const dispatchT3Handoff = async (input: {
           receipt.retry = {
             safe: false,
             guidance:
-              "The task was accepted. Manually select the reported project/thread in a connected T3 client; no host UI was opened.",
+              "The task was accepted. Use the reported project/thread in a connected T3 client.",
           };
           delete receipt.error;
           await save();
