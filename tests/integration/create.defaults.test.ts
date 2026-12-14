@@ -1251,7 +1251,7 @@ describe("create defaults integration", () => {
     ]);
   });
 
-  test("T3 handoff suppresses configured launch defaults and reports structured stages", async () => {
+  test.each(["sesh", "rex"] as const)("T3 suppresses configured %s launch", async (launch) => {
     const stdout: string[] = [];
     const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
       stdout.push(String(chunk));
@@ -1288,7 +1288,7 @@ describe("create defaults integration", () => {
               return { command: [], disposition: "window", mode: "fallback" };
             },
             loadConfigWithFallback: async () =>
-              createLoadedConfig({ defaults: { create: { launch: "sesh", switch: true } } }),
+              createLoadedConfig({ defaults: { create: { launch, switch: true } } }),
             preflightT3Native: async () => ({
               baseDir: "/t3",
               cli: "t3",
@@ -1647,6 +1647,9 @@ describe("create defaults integration", () => {
     });
     await expect(
       executeCreate(branchName, { launch: true, t3: "task" }, dependencies),
+    ).rejects.toMatchObject({ code: "T3_LAUNCH_CONFLICT" });
+    await expect(
+      executeCreate(branchName, { rex: true, t3: "task" }, dependencies),
     ).rejects.toMatchObject({ code: "T3_LAUNCH_CONFLICT" });
     expect(resolved).toBe(false);
   });
