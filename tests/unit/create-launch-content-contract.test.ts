@@ -24,9 +24,9 @@ describe("maintained create launch contracts", () => {
       editorScope: "defaults.editors.<host>.create",
       editorScopeFallback: "none",
       failurePreservesCreatedWorktrees: true,
-      jsonRestrictedModes: ["auto", "sesh", "herdr"],
+      jsonRestrictedModes: ["auto", "sesh", "herdr", "rex"],
       legacyFields: ["launch:boolean", "launchMode", "launch_mode"],
-      modes: ["none", "auto", "sesh", "herdr"],
+      modes: ["none", "auto", "sesh", "herdr", "rex"],
       rejectedMigrations: [
         "false-with-launcher",
         "conflicting-launcher-aliases",

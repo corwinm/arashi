@@ -78,7 +78,13 @@ const cases: Case[] = [
     name: "conflicts and nonrepeatability",
     words: ["arashi", "create", "topic", "--tmux", ""],
     include: ["--dry-run"],
-    exclude: ["--tmux", "--herdr", "--sesh"],
+    exclude: ["--tmux", "--herdr", "--sesh", "--rex"],
+  },
+  {
+    name: "explicit Rex permits tab and excludes competing launchers",
+    words: ["arashi", "create", "topic", "--rex", ""],
+    include: ["--tab"],
+    exclude: ["--rex", "--herdr", "--sesh", "--tmux", "--t3"],
   },
   {
     name: "short spelling consumes long option",

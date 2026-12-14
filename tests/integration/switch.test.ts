@@ -4,6 +4,7 @@ import {
   resolveSwitchResolution,
 } from "../../src/commands/switch.ts";
 import type { SwitchCommandOptions, SwitchExecutionResult } from "../../src/commands/switch.ts";
+import { client, destination, rexEnv, rexFixture } from "../helpers/rex.ts";
 import { runtime } from "../helpers/node-runtime.ts";
 import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import { join, resolve } from "path";
@@ -1907,6 +1908,41 @@ describe("switch command integration", () => {
       [bundleLauncher, "--new-window", candidate.worktreePath],
     ]);
   });
+
+  test.each([true, false])(
+    "selects a fresh session in the invoking Rex app over nested tmux (explicit %s)",
+    async (explicit) => {
+      const { calls, runProcess } = rexFixture();
+      const result = await executeSwitch(undefined, explicit ? { rex: true } : {}, {
+        discoverSwitchCandidates: async () => ({ candidates: [candidate], skippedCount: 0 }),
+        env: rexEnv,
+        findWorkspaceRoot: async () => "/workspace",
+        loadWorkspaceRepositories: async () => ({
+          config: {
+            defaults: { switch: { mode: explicit ? "cd" : "rex" } },
+            repos: {},
+            reposDir: "./repos",
+            version: "1.0.0",
+          },
+          repositories: [],
+        }),
+        platform: "darwin",
+        runProcess,
+        stdinIsTTY: false,
+        stdoutIsTTY: false,
+      });
+      expect(result.launchMode).toBe("rex");
+      const actions = calls.filter(
+        (call) => call.includes("call") && call.includes("client.perform"),
+      );
+      expect(actions).toHaveLength(1);
+      expect(JSON.parse(actions[0]!.at(-1)!)).toEqual({
+        action: "session.select",
+        args: { session_id: destination },
+        client_id: client,
+      });
+    },
+  );
 
   test.each([
     [0, '{"window_id":"window:created"}', true],

@@ -204,7 +204,7 @@ type ConflictResolutionStrategy = "ABORT" | "REUSE_EXISTING" | "CREATE_ALTERNATE
 type HookOutcomeRecord = Awaited<
   ReturnType<typeof createCoordinatedWorktrees>
 >["hookOutcomes"][number];
-type LaunchMode = "auto" | "tmux" | "sesh" | "herdr";
+type LaunchMode = "auto" | "tmux" | "sesh" | "herdr" | "rex";
 type LaunchSwitchResult = Awaited<ReturnType<typeof launchSwitchTarget>>;
 type OperationSummary = Awaited<ReturnType<typeof createCoordinatedWorktrees>>;
 type RepositoryResult = OperationSummary["repositoryResults"][number];
@@ -605,6 +605,9 @@ export interface CreateCommandOptions {
 
   /** Force sesh launch mode when launching */
   sesh?: boolean;
+
+  /** Open a session or tab in the invoking Rex app. */
+  rex?: boolean;
 
   /** Force Herdr launch mode when launching */
   herdr?: boolean;
@@ -1055,7 +1058,8 @@ export function resolveCreateDefaults(
   const createDefaults = resolveConfiguredCreateDefaults(options, workspaceConfig);
 
   let resolvedLaunch = createDefaults?.launch ?? "none";
-  if (options.herdr === true) resolvedLaunch = "herdr";
+  if (options.rex) resolvedLaunch = "rex";
+  else if (options.herdr === true) resolvedLaunch = "herdr";
   else if (options.sesh === true) resolvedLaunch = "sesh";
   else if (options.launch === true || options.tab === true) resolvedLaunch = "auto";
   else if (options.launch === false) resolvedLaunch = "none";
@@ -1067,7 +1071,8 @@ export function resolveCreateDefaults(
   const shouldLaunch = options.tmux === true || resolvedLaunch !== "none";
   let launchMode: LaunchMode = AUTO_LAUNCH_MODE;
   if (options.tmux === true) launchMode = TMUX_LAUNCH_MODE;
-  else if (resolvedLaunch === "sesh" || resolvedLaunch === "herdr") launchMode = resolvedLaunch;
+  else if (resolvedLaunch === "sesh" || resolvedLaunch === "herdr" || resolvedLaunch === "rex")
+    launchMode = resolvedLaunch;
   return {
     disposition: options.tab === true ? "tab" : "window",
     launchMode,
@@ -1080,8 +1085,9 @@ function validateCreateLaunchOptions(options: CreateCommandOptions): void {
   const launchOverrides = [
     options.tmux ? "tmux" : null,
     options.sesh ? "sesh" : null,
+    options.rex ? "rex" : null,
     options.herdr ? "herdr" : null,
-  ].filter((value): value is "tmux" | "sesh" | "herdr" => value !== null);
+  ].filter((value): value is "tmux" | "sesh" | "herdr" | "rex" => value !== null);
   if (launchOverrides.length > ONE) {
     throw new SwitchCommandError(
       `Conflicting launch overrides provided (${launchOverrides.map((value) => `--${value}`).join(", ")}). Choose exactly one explicit create launcher.`,
@@ -1097,12 +1103,13 @@ const isUnsupportedCreateJsonMode = (options: CreateCommandOptions): boolean =>
     options.launch === true ||
     options.tmux === true ||
     options.sesh === true ||
+    options.rex === true ||
     options.herdr === true ||
     options.switch === true ||
     options.tab === true);
 
-const isExplicitTmuxJsonMode = (options: CreateCommandOptions): boolean =>
-  options.json === true && options.tmux === true;
+const isExplicitManagedJsonMode = (options: CreateCommandOptions): boolean =>
+  options.json === true && (options.tmux === true || options.rex === true);
 
 const selectPrimaryCreateResult = (
   repositoryResults: RepositoryResult[],
@@ -1123,6 +1130,7 @@ const selectPrimaryCreateResult = (
 
 const createLaunchOptions = (defaults: ResolvedCreateDefaults): LaunchSwitchOptions => ({
   disposition: defaults.disposition,
+  ...(defaults.launchMode === "rex" ? { rex: true } : {}),
   ...(defaults.launchMode === HERDR_LAUNCH_MODE ? { herdr: true } : {}),
   sesh: defaults.launchMode === SESH_LAUNCH_MODE,
   ...(defaults.launchMode === TMUX_LAUNCH_MODE ? { tmux: true } : {}),
@@ -1303,6 +1311,10 @@ export function createCommand(): Command {
       "Launch the created worktree in a tab; bypasses configured launch defaults and implies --launch and --switch",
     )
     .option("--sesh", "Launch using sesh mode (implies --launch)")
+    .option(
+      "--rex",
+      "Open a fresh Rex session or use --tab for a Rex tab (implies --launch and --switch)",
+    )
     .option("--herdr", "Launch using Herdr mode (implies --launch)")
     .option("--tmux", "Launch using plain tmux mode (implies --launch and --switch)")
     .option("--t3 [task]", "Hand the created parent workspace to a new T3 Code thread")
@@ -1340,8 +1352,8 @@ Examples:
   $ aw create feature-branch --t3 --prompt-file task.md
   $ aw create feature-branch --no-launch --no-switch --json
 
-Configured create launch values: none | auto | sesh | herdr
-Precedence: --tmux/--sesh/--herdr, --tab/--launch, --no-launch, matching configured scope, then none.
+Configured create launch values: none | auto | sesh | herdr | rex
+Precedence: --tmux/--sesh/--herdr/--rex, --tab/--launch, --no-launch, matching configured scope, then none.
 Any enabled launch implies post-create switch handling.
 By default, launch opens a new OS window or managed independent-session equivalent.
 --tab requests a true tab or equivalent; unsupported mappings fail without opening a window.
@@ -1355,7 +1367,7 @@ In Rex, --tab opens a focused tab in the invoking pane’s session (requires rex
         writeJsonEnvelope(unsupportedJsonModeError("create", "interactive-or-launch"));
         process.exit(ERROR_EXIT_CODE);
       }
-      if (isExplicitTmuxJsonMode(options)) {
+      if (isExplicitManagedJsonMode(options)) {
         writeJsonEnvelope(unsupportedJsonModeError("create", "interactive-or-launch"));
         process.exit(ERROR_EXIT_CODE);
       }
@@ -1478,6 +1490,7 @@ export async function executeCreate(
       options.tab === true ||
       options.tmux === true ||
       options.sesh === true ||
+      options.rex === true ||
       options.herdr === true)
   ) {
     throw new T3HandoffError(
@@ -1495,7 +1508,7 @@ export async function executeCreate(
     writeJsonEnvelope(unsupportedJsonModeError("create", "interactive-or-launch"));
     return ERROR_EXIT_CODE;
   }
-  if (isExplicitTmuxJsonMode(options)) {
+  if (isExplicitManagedJsonMode(options)) {
     writeJsonEnvelope(unsupportedJsonModeError("create", "interactive-or-launch"));
     return ERROR_EXIT_CODE;
   }
@@ -1546,6 +1559,8 @@ export async function executeCreate(
       return ERROR_EXIT_CODE;
     }
     const launchPreflight = await preflightCreateLaunch(standaloneDefaults, options, deps);
+    if (options.dryRun && standaloneDefaults.launchMode === "rex" && !options.tab)
+      info("Post-create launch preview: Rex session");
     if (options.dryRun && options.tab && !options.json) {
       info("Post-create launch preview: tab");
     }
@@ -1754,6 +1769,8 @@ export async function executeCreate(
     return ERROR_EXIT_CODE;
   }
   const launchPreflight = await preflightCreateLaunch(createDefaults, options, deps);
+  if (options.dryRun && createDefaults.launchMode === "rex" && !options.tab)
+    info("Post-create launch preview: Rex session");
   if (options.dryRun && options.tab && !options.json) {
     info("Post-create launch preview: tab");
   }

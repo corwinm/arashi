@@ -346,7 +346,7 @@ describe("CLI command contract", () => {
 
     expect(create?.semantics.optionPolicies?.["--tmux"]).toEqual({
       compatibleOptions: ["--no-launch", "--no-switch"],
-      conflicts: ["--herdr", "--sesh"],
+      conflicts: ["--herdr", "--rex", "--sesh"],
       environment: { name: "TMUX", nonEmptyAfterTrim: true },
       implies: ["launch", "switch"],
       json: {
@@ -363,7 +363,7 @@ describe("CLI command contract", () => {
         "--no-cd",
         "--no-default-launch",
       ],
-      conflicts: ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--vscode"],
+      conflicts: ["--cd", "--cursor", "--herdr", "--kiro", "--rex", "--sesh", "--vscode"],
       environment: { name: "TMUX", nonEmptyAfterTrim: true },
       implies: ["launch"],
       json: {
@@ -680,6 +680,7 @@ describe("CLI command contract", () => {
         auto: "launch",
         cd: "launch",
         herdr: "preserve-named-launcher",
+        rex: "preserve-named-launcher",
         launch: "launch",
         sesh: "preserve-named-launcher",
       },
@@ -691,6 +692,7 @@ describe("CLI command contract", () => {
         auto: "preserve-configured-or-contextual-behavior",
         cd: "preserve-configured-or-contextual-behavior",
         herdr: "automatic-launch",
+        rex: "automatic-launch",
         launch: "preserve-configured-or-contextual-behavior",
         sesh: "automatic-launch",
       },
@@ -707,20 +709,22 @@ describe("CLI command contract", () => {
         "--kiro",
         "--launch",
         "--no-cd",
+        "--rex",
         "--sesh",
         "--tab",
         "--tmux",
         "--vscode",
       ],
-      "--cursor": ["--cd", "--herdr", "--kiro", "--sesh", "--tmux", "--vscode"],
-      "--herdr": ["--cd", "--cursor", "--kiro", "--sesh", "--tmux", "--vscode"],
-      "--kiro": ["--cd", "--cursor", "--herdr", "--sesh", "--tmux", "--vscode"],
+      "--cursor": ["--cd", "--herdr", "--kiro", "--rex", "--sesh", "--tmux", "--vscode"],
+      "--herdr": ["--cd", "--cursor", "--kiro", "--rex", "--sesh", "--tmux", "--vscode"],
+      "--kiro": ["--cd", "--cursor", "--herdr", "--rex", "--sesh", "--tmux", "--vscode"],
       "--launch": ["--cd"],
       "--no-cd": ["--cd"],
-      "--sesh": ["--cd", "--cursor", "--herdr", "--kiro", "--tmux", "--vscode"],
+      "--rex": ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--tmux", "--vscode"],
+      "--sesh": ["--cd", "--cursor", "--herdr", "--kiro", "--rex", "--tmux", "--vscode"],
       "--tab": ["--cd"],
-      "--tmux": ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--vscode"],
-      "--vscode": ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--tmux"],
+      "--tmux": ["--cd", "--cursor", "--herdr", "--kiro", "--rex", "--sesh", "--vscode"],
+      "--vscode": ["--cd", "--cursor", "--herdr", "--kiro", "--rex", "--sesh", "--tmux"],
     } as const;
     for (const [name, conflicts] of Object.entries(expectedConflicts)) {
       expect(policyFor(name), `${name} must publish switch policy`).toMatchObject({
@@ -731,7 +735,7 @@ describe("CLI command contract", () => {
     }
     expect(policyFor("--ignore-configured-launcher")).toMatchObject({ conflicts: [] });
     expect(policyFor("--no-default-launch")).toMatchObject({ conflicts: [] });
-    for (const name of ["--cursor", "--herdr", "--kiro", "--sesh", "--tmux", "--vscode"])
+    for (const name of ["--cursor", "--herdr", "--kiro", "--rex", "--sesh", "--tmux", "--vscode"])
       expect(policyFor(name)?.switch).toMatchObject({
         explicitLauncher: { authoritative: true, compatible: true, noFallback: "preserved" },
         jsonGuardPrecedence: "before-option-and-conflict-validation",
@@ -758,6 +762,7 @@ describe("CLI command contract", () => {
         "--launch",
         "--no-cd",
         "--no-default-launch",
+        "--rex",
         "--sesh",
         "--tmux",
         "--vscode",
@@ -773,6 +778,7 @@ describe("CLI command contract", () => {
           "macos-ghostty-1.3+",
           "macos-iterm2",
           "managed-kitty",
+          "rex",
           "sesh",
           "tmux",
           "wezterm-with-pane",
@@ -801,6 +807,7 @@ describe("CLI command contract", () => {
         "--launch",
         "--no-launch",
         "--no-switch",
+        "--rex",
         "--sesh",
         "--switch",
         "--tmux",
@@ -821,6 +828,7 @@ describe("CLI command contract", () => {
           "macos-ghostty-1.3+",
           "macos-iterm2",
           "managed-kitty",
+          "rex",
           "sesh",
           "tmux",
           "wezterm-with-pane",
@@ -991,8 +999,8 @@ describe("CLI command contract", () => {
     const options = contract.commands.flatMap((command) => command.options);
 
     expect(contract.commands).toHaveLength(31);
-    expect(options).toHaveLength(190);
-    expect(new Set(options.map((option) => option.long))).toHaveLength(77);
+    expect(options).toHaveLength(192);
+    expect(new Set(options.map((option) => option.long))).toHaveLength(78);
 
     expect(options.every((option) => option.semanticPolicyOwner.length > 0)).toBe(true);
     expect(
@@ -1210,6 +1218,7 @@ describe("CLI command contract", () => {
           auto: "launch",
           cd: "launch",
           herdr: "preserve-named-launcher",
+          rex: "preserve-named-launcher",
           launch: "launch",
           sesh: "preserve-named-launcher",
         },

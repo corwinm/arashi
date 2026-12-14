@@ -576,7 +576,7 @@
       "options": [
         {
           "candidateKind": "choice",
-          "choices": ["auto", "herdr", "none", "sesh"],
+          "choices": ["auto", "herdr", "none", "rex", "sesh"],
           "conflicts": [],
           "deprecated": false,
           "flags": "--create-launch <mode>",
@@ -623,7 +623,7 @@
         },
         {
           "candidateKind": "choice",
-          "choices": ["auto", "cd", "herdr", "launch", "sesh"],
+          "choices": ["auto", "cd", "herdr", "launch", "rex", "sesh"],
           "conflicts": [],
           "deprecated": false,
           "flags": "--switch-mode <mode>",
@@ -1190,6 +1190,27 @@
           "variadic": false
         },
         {
+          "conflicts": ["--herdr", "--sesh", "--t3", "--tmux"],
+          "deprecated": false,
+          "flags": "--rex",
+          "description": "Open a fresh Rex session or use --tab for a Rex tab (implies --launch and --switch)",
+          "hidden": false,
+          "long": "--rex",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicy": {
+            "conflicts": ["--herdr", "--sesh", "--t3", "--tmux"],
+            "implies": ["launch", "switch"],
+            "ownership": "command",
+            "persisted": false
+          },
+          "semanticPolicyOwner": "command",
+          "short": null,
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
           "conflicts": [],
           "deprecated": false,
           "flags": "--sesh",
@@ -1220,7 +1241,7 @@
           "variadic": false
         },
         {
-          "conflicts": ["--herdr", "--launch", "--sesh", "--switch", "--tab", "--tmux"],
+          "conflicts": ["--herdr", "--launch", "--rex", "--sesh", "--switch", "--tab", "--tmux"],
           "deprecated": false,
           "flags": "--t3 [task]",
           "description": "Hand the created parent workspace to a new T3 Code thread",
@@ -1230,7 +1251,7 @@
           "optional": true,
           "repeatable": false,
           "semanticPolicy": {
-            "conflicts": ["--herdr", "--launch", "--sesh", "--switch", "--tab", "--tmux"],
+            "conflicts": ["--herdr", "--launch", "--rex", "--sesh", "--switch", "--tab", "--tmux"],
             "ownership": "command",
             "persisted": false
           },
@@ -1330,7 +1351,7 @@
           "variadic": false
         },
         {
-          "conflicts": ["--herdr", "--sesh"],
+          "conflicts": ["--herdr", "--rex", "--sesh"],
           "deprecated": false,
           "flags": "--tmux",
           "description": "Launch using plain tmux mode (implies --launch and --switch)",
@@ -1507,6 +1528,7 @@
               "--launch",
               "--no-launch",
               "--no-switch",
+              "--rex",
               "--sesh",
               "--switch",
               "--tmux"
@@ -1530,6 +1552,7 @@
                 "macos-ghostty-1.3+",
                 "macos-iterm2",
                 "managed-kitty",
+                "rex",
                 "sesh",
                 "tmux",
                 "wezterm-with-pane",
@@ -1550,7 +1573,7 @@
           },
           "--tmux": {
             "compatibleOptions": ["--no-launch", "--no-switch"],
-            "conflicts": ["--herdr", "--sesh"],
+            "conflicts": ["--herdr", "--rex", "--sesh"],
             "environment": {
               "name": "TMUX",
               "nonEmptyAfterTrim": true
@@ -4116,6 +4139,7 @@
             "--kiro",
             "--launch",
             "--no-cd",
+            "--rex",
             "--sesh",
             "--t3",
             "--tab",
@@ -4137,6 +4161,7 @@
               "--kiro",
               "--launch",
               "--no-cd",
+              "--rex",
               "--sesh",
               "--tab",
               "--tmux",
@@ -4153,7 +4178,16 @@
           "variadic": false
         },
         {
-          "conflicts": ["--cd", "--herdr", "--kiro", "--sesh", "--t3", "--tmux", "--vscode"],
+          "conflicts": [
+            "--cd",
+            "--herdr",
+            "--kiro",
+            "--rex",
+            "--sesh",
+            "--t3",
+            "--tmux",
+            "--vscode"
+          ],
           "deprecated": false,
           "flags": "--cursor",
           "description": "Open the selected worktree in Cursor",
@@ -4163,7 +4197,16 @@
           "optional": false,
           "repeatable": false,
           "semanticPolicy": {
-            "conflicts": ["--cd", "--herdr", "--kiro", "--sesh", "--tmux", "--vscode", "--t3"],
+            "conflicts": [
+              "--cd",
+              "--herdr",
+              "--kiro",
+              "--rex",
+              "--sesh",
+              "--tmux",
+              "--vscode",
+              "--t3"
+            ],
             "implies": ["launch"],
             "ownership": "command",
             "persisted": false,
@@ -4187,7 +4230,16 @@
           "variadic": false
         },
         {
-          "conflicts": ["--cd", "--cursor", "--kiro", "--sesh", "--t3", "--tmux", "--vscode"],
+          "conflicts": [
+            "--cd",
+            "--cursor",
+            "--kiro",
+            "--rex",
+            "--sesh",
+            "--t3",
+            "--tmux",
+            "--vscode"
+          ],
           "deprecated": false,
           "flags": "--herdr",
           "description": "Open or focus the selected worktree in Herdr",
@@ -4197,7 +4249,16 @@
           "optional": false,
           "repeatable": false,
           "semanticPolicy": {
-            "conflicts": ["--cd", "--cursor", "--kiro", "--sesh", "--tmux", "--vscode", "--t3"],
+            "conflicts": [
+              "--cd",
+              "--cursor",
+              "--kiro",
+              "--rex",
+              "--sesh",
+              "--tmux",
+              "--vscode",
+              "--t3"
+            ],
             "implies": ["launch"],
             "ownership": "command",
             "persisted": false,
@@ -4224,7 +4285,7 @@
           "conflicts": [],
           "deprecated": false,
           "flags": "--ignore-configured-launcher",
-          "description": "Bypass a configured sesh or Herdr launcher for this invocation",
+          "description": "Bypass a configured sesh, Herdr, or Rex launcher for this invocation",
           "hidden": false,
           "long": "--ignore-configured-launcher",
           "required": false,
@@ -4262,6 +4323,7 @@
                 "auto": "preserve-configured-or-contextual-behavior",
                 "cd": "preserve-configured-or-contextual-behavior",
                 "herdr": "automatic-launch",
+                "rex": "automatic-launch",
                 "launch": "preserve-configured-or-contextual-behavior",
                 "sesh": "automatic-launch"
               }
@@ -4273,7 +4335,16 @@
           "variadic": false
         },
         {
-          "conflicts": ["--cd", "--cursor", "--herdr", "--sesh", "--t3", "--tmux", "--vscode"],
+          "conflicts": [
+            "--cd",
+            "--cursor",
+            "--herdr",
+            "--rex",
+            "--sesh",
+            "--t3",
+            "--tmux",
+            "--vscode"
+          ],
           "deprecated": false,
           "flags": "--kiro",
           "description": "Open the selected worktree in Kiro",
@@ -4283,7 +4354,16 @@
           "optional": false,
           "repeatable": false,
           "semanticPolicy": {
-            "conflicts": ["--cd", "--cursor", "--herdr", "--sesh", "--tmux", "--vscode", "--t3"],
+            "conflicts": [
+              "--cd",
+              "--cursor",
+              "--herdr",
+              "--rex",
+              "--sesh",
+              "--tmux",
+              "--vscode",
+              "--t3"
+            ],
             "implies": ["launch"],
             "ownership": "command",
             "persisted": false,
@@ -4337,6 +4417,7 @@
                 "auto": "launch",
                 "cd": "launch",
                 "herdr": "preserve-named-launcher",
+                "rex": "preserve-named-launcher",
                 "launch": "launch",
                 "sesh": "preserve-named-launcher"
               }
@@ -4389,6 +4470,7 @@
                 "auto": "launch",
                 "cd": "launch",
                 "herdr": "preserve-named-launcher",
+                "rex": "preserve-named-launcher",
                 "launch": "launch",
                 "sesh": "preserve-named-launcher"
               }
@@ -4430,6 +4512,7 @@
                 "auto": "preserve-configured-or-contextual-behavior",
                 "cd": "preserve-configured-or-contextual-behavior",
                 "herdr": "automatic-launch",
+                "rex": "automatic-launch",
                 "launch": "preserve-configured-or-contextual-behavior",
                 "sesh": "automatic-launch"
               }
@@ -4511,7 +4594,68 @@
           "variadic": false
         },
         {
-          "conflicts": ["--cd", "--cursor", "--herdr", "--kiro", "--t3", "--tmux", "--vscode"],
+          "conflicts": [
+            "--cd",
+            "--cursor",
+            "--herdr",
+            "--kiro",
+            "--sesh",
+            "--t3",
+            "--tmux",
+            "--vscode"
+          ],
+          "deprecated": false,
+          "flags": "--rex",
+          "description": "Open a fresh Rex session in the invoking app (with --tab, open a Rex tab)",
+          "hidden": false,
+          "long": "--rex",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicy": {
+            "conflicts": [
+              "--cd",
+              "--cursor",
+              "--herdr",
+              "--kiro",
+              "--sesh",
+              "--tmux",
+              "--vscode",
+              "--t3"
+            ],
+            "implies": ["launch"],
+            "ownership": "command",
+            "persisted": false,
+            "switch": {
+              "explicitLauncher": {
+                "authoritative": true,
+                "compatible": true,
+                "noFallback": "preserved"
+              },
+              "jsonGuardPrecedence": "before-option-and-conflict-validation",
+              "tab": {
+                "bypassesConfiguredDefaults": true,
+                "compatible": true,
+                "disposition": "tab"
+              }
+            }
+          },
+          "semanticPolicyOwner": "command",
+          "short": null,
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
+          "conflicts": [
+            "--cd",
+            "--cursor",
+            "--herdr",
+            "--kiro",
+            "--rex",
+            "--t3",
+            "--tmux",
+            "--vscode"
+          ],
           "deprecated": false,
           "flags": "--sesh",
           "description": "Use sesh in tmux mode",
@@ -4521,7 +4665,16 @@
           "optional": false,
           "repeatable": false,
           "semanticPolicy": {
-            "conflicts": ["--cd", "--cursor", "--herdr", "--kiro", "--tmux", "--vscode", "--t3"],
+            "conflicts": [
+              "--cd",
+              "--cursor",
+              "--herdr",
+              "--kiro",
+              "--rex",
+              "--tmux",
+              "--vscode",
+              "--t3"
+            ],
             "implies": ["launch"],
             "ownership": "command",
             "persisted": false,
@@ -4552,6 +4705,7 @@
             "--kiro",
             "--launch",
             "--no-cd",
+            "--rex",
             "--sesh",
             "--tab",
             "--tmux",
@@ -4572,6 +4726,7 @@
               "--no-cd",
               "--tab",
               "--tmux",
+              "--rex",
               "--sesh",
               "--herdr",
               "--vscode",
@@ -4735,7 +4890,16 @@
           "variadic": false
         },
         {
-          "conflicts": ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--t3", "--vscode"],
+          "conflicts": [
+            "--cd",
+            "--cursor",
+            "--herdr",
+            "--kiro",
+            "--rex",
+            "--sesh",
+            "--t3",
+            "--vscode"
+          ],
           "deprecated": false,
           "flags": "--tmux",
           "description": "Force launch in a new plain tmux window",
@@ -4745,7 +4909,16 @@
           "optional": false,
           "repeatable": false,
           "semanticPolicy": {
-            "conflicts": ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--vscode", "--t3"],
+            "conflicts": [
+              "--cd",
+              "--cursor",
+              "--herdr",
+              "--kiro",
+              "--rex",
+              "--sesh",
+              "--vscode",
+              "--t3"
+            ],
             "implies": ["launch"],
             "ownership": "command",
             "persisted": false,
@@ -4769,7 +4942,16 @@
           "variadic": false
         },
         {
-          "conflicts": ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--t3", "--tmux"],
+          "conflicts": [
+            "--cd",
+            "--cursor",
+            "--herdr",
+            "--kiro",
+            "--rex",
+            "--sesh",
+            "--t3",
+            "--tmux"
+          ],
           "deprecated": false,
           "flags": "--vscode",
           "description": "Open the selected worktree in VS Code",
@@ -4779,7 +4961,16 @@
           "optional": false,
           "repeatable": false,
           "semanticPolicy": {
-            "conflicts": ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--tmux", "--t3"],
+            "conflicts": [
+              "--cd",
+              "--cursor",
+              "--herdr",
+              "--kiro",
+              "--rex",
+              "--sesh",
+              "--tmux",
+              "--t3"
+            ],
             "implies": ["launch"],
             "ownership": "command",
             "persisted": false,
@@ -4860,6 +5051,7 @@
               "--launch",
               "--no-cd",
               "--no-default-launch",
+              "--rex",
               "--sesh",
               "--tmux",
               "--vscode"
@@ -4879,6 +5071,7 @@
                 "macos-ghostty-1.3+",
                 "macos-iterm2",
                 "managed-kitty",
+                "rex",
                 "sesh",
                 "tmux",
                 "wezterm-with-pane",
@@ -4904,7 +5097,7 @@
               "--no-cd",
               "--no-default-launch"
             ],
-            "conflicts": ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--vscode"],
+            "conflicts": ["--cd", "--cursor", "--herdr", "--kiro", "--rex", "--sesh", "--vscode"],
             "environment": {
               "name": "TMUX",
               "nonEmptyAfterTrim": true

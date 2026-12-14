@@ -672,6 +672,38 @@ describe("create defaults integration", () => {
     },
   );
 
+  test.each([true, false])(
+    "preflights explicit or configured Rex sessions before mutation (explicit %s)",
+    async (explicit) => {
+      const events: string[] = [];
+      await expect(
+        executeCreate(
+          branchName,
+          explicit ? { rex: true } : {},
+          baseDeps({
+            env: { REX_BLOCK: "block:01a267f7-d981-74b7-bb8e-ad6b371d9776" },
+            platform: "darwin",
+            loadConfigWithFallback: async () =>
+              createLoadedConfig({ defaults: { create: { launch: explicit ? "none" : "rex" } } }),
+            runProcess: async (command) => {
+              events.push(command.join(" "));
+              return { exitCode: 1, stderr: "missing", stdout: "" };
+            },
+            reconcileManagedIgnore: async (...args) => {
+              events.push("ignore");
+              return baseDeps().reconcileManagedIgnore!(...args);
+            },
+            createCoordinatedWorktrees: async () => {
+              events.push("create");
+              return createSummary();
+            },
+          }),
+        ),
+      ).rejects.toThrow("Rex CLI missing");
+      expect(events).toEqual(["which rex"]);
+    },
+  );
+
   const rexBlock = "block:01a267f7-d981-74b7-bb8e-ad6b371d9776";
   test.each([
     ["blank", " ", 0],
@@ -924,34 +956,37 @@ describe("create defaults integration", () => {
     expect(events).toEqual(fixture.expectedEvents);
   });
 
-  test("dry-run sesh skips runtime prerequisite execution", async () => {
-    const commands: string[][] = [];
-    await expect(
-      executeCreate(
-        branchName,
-        { dryRun: true, sesh: true },
-        baseDeps({
-          env: {},
-          runProcess: async (command) => {
-            commands.push(command);
-            return { exitCode: 1, stderr: "missing", stdout: "" };
-          },
-          createCoordinatedWorktrees: async () => ({
-            ...createSummary(),
-            dryRunOutcome: {
-              conflicts: [],
-              overallStatus: "actionable",
-              plannedWorktrees: [],
-              targetActionByRepositoryPath: createSummary().targetActionByRepositoryPath,
-              summaryCounts: { blockingTotal: 0, conflictTotal: 0, plannedTotal: 0 },
+  test.each(["sesh", "rex"] as const)(
+    "dry-run %s skips runtime prerequisite execution",
+    async (launcher) => {
+      const commands: string[][] = [];
+      await expect(
+        executeCreate(
+          branchName,
+          { dryRun: true, [launcher]: true },
+          baseDeps({
+            env: {},
+            runProcess: async (command) => {
+              commands.push(command);
+              return { exitCode: 1, stderr: "missing", stdout: "" };
             },
-            isDryRun: true,
+            createCoordinatedWorktrees: async () => ({
+              ...createSummary(),
+              dryRunOutcome: {
+                conflicts: [],
+                overallStatus: "actionable",
+                plannedWorktrees: [],
+                targetActionByRepositoryPath: createSummary().targetActionByRepositoryPath,
+                summaryCounts: { blockingTotal: 0, conflictTotal: 0, plannedTotal: 0 },
+              },
+              isDryRun: true,
+            }),
           }),
-        }),
-      ),
-    ).resolves.toBe(0);
-    expect(commands).toEqual([]);
-  });
+        ),
+      ).resolves.toBe(0);
+      expect(commands).toEqual([]);
+    },
+  );
 
   test("explicit tmux overrides configured create mode", async () => {
     const launchCalls = createLaunchCalls();
