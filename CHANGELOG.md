@@ -1,3 +1,13 @@
+## [1.42.0](https://github.com/corwinm/arashi/compare/v1.41.0...v1.42.0) (2026-12-14)
+
+### Features
+
+- **launch:** open worktrees in native Rex sessions ([#229](https://github.com/corwinm/arashi/issues/229)) ([8a7ea3e](https://github.com/corwinm/arashi/commit/8a7ea3ee8680be3f7ef766c70214c4e6494ec617)), closes [corwinm/arashi-arashi#401](https://github.com/corwinm/arashi-arashi/issues/401)
+
+### Bug Fixes
+
+- **t3:** launch and reconcile exact checkout tasks on protocol 2 ([#230](https://github.com/corwinm/arashi/issues/230)) ([e5dc8a9](https://github.com/corwinm/arashi/commit/e5dc8a98de901715a78c915da25be647132c5eb6)), closes [corwinm/arashi-arashi#402](https://github.com/corwinm/arashi-arashi/issues/402)
+
 ## [1.41.0](https://github.com/corwinm/arashi/compare/v1.40.0...v1.41.0) (2026-12-13)
 
 ### Features
