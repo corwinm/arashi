@@ -18,11 +18,9 @@ export async function navigation(
     await promisify(execFile)(program!, args, { timeout: 5000 });
   },
 ) {
-  const ids = result.native;
-  if (ids?.phase !== "accepted" || !identifier(ids.environmentId) || !identifier(ids.threadId))
-    return { url: null, reveal: "unavailable" };
-  const url =
-    "https://app.t3.codes/threads/" + segment(ids.environmentId) + "/" + segment(ids.threadId);
+  const target = threadTarget(result);
+  if (!target) return { url: null, reveal: "unavailable" };
+  const { url } = target;
   if (!reveal) return { url, reveal: "skipped" };
   try {
     await open(url);
@@ -30,4 +28,14 @@ export async function navigation(
   } catch {
     return { url, reveal: "failed" };
   }
+}
+
+// Output projection is safe on error paths and never invokes the browser.
+export function threadTarget(result: T3HandoffResult) {
+  const ids = result.native;
+  if (ids?.phase !== "accepted" || !identifier(ids.environmentId) || !identifier(ids.threadId))
+    return undefined;
+  const url =
+    "https://app.t3.codes/threads/" + segment(ids.environmentId) + "/" + segment(ids.threadId);
+  return { url, reveal: "skipped" };
 }

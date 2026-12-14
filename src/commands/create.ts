@@ -1578,6 +1578,11 @@ export async function executeCreate(
       : null;
   };
   if (workspaceContext.mode === "standalone") {
+    if (t3Request && options.moveChanges)
+      throw new T3HandoffError(
+        "T3_STANDALONE_MOVE_UNSUPPORTED",
+        "Standalone T3 handoff cannot move changes. Prepare the checkout first and use aw switch --t3.",
+      );
     const standalonePolicy = resolveBaseBranchPolicy({
       command: "create",
       config: workspaceContext.config,

@@ -1,6 +1,10 @@
 import { realpath } from "node:fs/promises";
 import { readHandoffNamespace, revalidateSwitchGitIdentity } from "./switch-t3-handoff.ts";
-import { projectUsesWorkspace, type T3HandoffDependencies } from "./t3-handoff.ts";
+import {
+  standaloneCheckoutKey,
+  projectUsesWorkspace,
+  type T3HandoffDependencies,
+} from "./t3-handoff.ts";
 import { verifyProjection } from "./t3-launch.ts";
 import {
   identifier,
@@ -60,12 +64,15 @@ export async function inspectHandoffs(
       () => true,
       () => false,
     );
+    const checkoutMatches =
+      !receipt.standaloneKey || receipt.standaloneKey === standaloneCheckoutKey(identity);
     const action = locked
       ? "preserve-lock"
       : phase === "accepted" || proof === "message-confirmed"
         ? "do-not-resubmit"
         : phase === "preparing" &&
             matches &&
+            checkoutMatches &&
             (!environment || ids?.environmentId === environment.environmentId)
           ? "retry-same-intent-only"
           : "manual-reconciliation";
@@ -78,6 +85,7 @@ export async function inspectHandoffs(
       action,
       evidence: proof,
       branchMatches: matches,
+      checkoutMatches,
       environmentId: identifier(ids?.environmentId ?? receipt.environment.id),
       projectId: identifier(ids?.projectId ?? receipt.project.id),
       threadId: identifier(ids?.threadId ?? receipt.thread.id),

@@ -1,3 +1,4 @@
+import { threadTarget } from "./t3-navigation.ts";
 import { launchT3Task } from "./t3-launch.ts";
 import { T3HandoffError } from "./t3-error.ts";
 export { T3HandoffError } from "./t3-error.ts";
@@ -124,7 +125,21 @@ export interface T3HandoffResult {
   error?: { code: string; message: string };
 }
 
+export function standaloneCheckoutKey(identity: SwitchGitIdentity) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        identity.commonDirectory,
+        identity.gitDirectory,
+        identity.device,
+        identity.inode,
+      ]),
+    )
+    .digest("hex");
+}
+
 export interface T3HandoffReceipt extends T3HandoffResult {
+  standaloneKey?: string;
   version: 1 | 2 | 3;
   preparation?: Record<"project" | "thread", "not-attempted" | "requesting" | "confirmed">;
   branch: string;
@@ -133,8 +148,9 @@ export interface T3HandoffReceipt extends T3HandoffResult {
 }
 
 function createResult(receipt: T3HandoffReceipt): T3HandoffResult {
-  const { preparation: _preparation, ...result } = receipt;
-  return result;
+  const { preparation: _preparation, standaloneKey: _standaloneKey, ...result } = receipt;
+  const target = threadTarget(result);
+  return target ? { ...result, navigation: target } : result;
 }
 
 export interface T3HandoffDependencies extends T3NativeDependencies {
@@ -482,6 +498,9 @@ const isT3HandoffReceipt = (value: unknown): value is T3HandoffReceipt => {
             receiptOptionId(option.id) &&
             (typeof option.value === "boolean" || identifier(option.value) !== null),
         ))) &&
+    (receipt.standaloneKey === undefined ||
+      (typeof receipt.standaloneKey === "string" &&
+        /^[0-9a-f]{64}$/u.test(receipt.standaloneKey))) &&
     typeof receipt.branch === "string" &&
     (receipt.version === 1
       ? typeof receipt.bridgeVersion === "string"
@@ -532,6 +551,7 @@ export const readReceipt = async (path: string): Promise<T3HandoffReceipt | null
     // Keep duplicate protection, but return only the known credential-free receipt surface.
     return {
       version: receipt.version,
+      ...(receipt.standaloneKey ? { standaloneKey: receipt.standaloneKey } : {}),
       branch: receipt.branch,
       createdAt: receipt.createdAt,
       updatedAt: receipt.updatedAt,
@@ -672,6 +692,17 @@ export const dispatchT3Handoff = async (input: {
   const execute = async (): Promise<T3HandoffResult> => {
     await checkSwitchT3SiblingsForCreate(workspacePath, dependencies);
     const existing = await readReceipt(receiptPath);
+    const standaloneKey = input.selected ? standaloneCheckoutKey(input.selected) : undefined;
+    if (
+      existing &&
+      (existing.standaloneKey !== standaloneKey || (input.selected && !input.requireReceipt))
+    ) {
+      throw new T3HandoffError(
+        "T3_WORKSPACE_CHANGED",
+        "An earlier handoff protects this path. Inspect the original checkout and receipt before retrying.",
+        { receiptPath },
+      );
+    }
     if (input.requireReceipt && (!existing || existing.branch !== input.branch))
       throw new T3HandoffError(
         "T3_RECEIPT_REQUIRED",
@@ -750,6 +781,7 @@ export const dispatchT3Handoff = async (input: {
       }),
       adapter: "native",
       branch: input.branch,
+      ...(standaloneKey ? { standaloneKey } : {}),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       version: 2,

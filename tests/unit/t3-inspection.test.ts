@@ -54,6 +54,19 @@ test("standalone create uses the new checkout and personal settings without init
   if (context.mode !== "standalone") throw Error("standalone expected");
   context.config.defaults = { ...context.config.defaults, t3: { provider: "codex" } };
   const path = root + "/.worktrees/example";
+  await expect(
+    executeCreate(
+      "example",
+      { t3: "test", moveChanges: true },
+      {
+        resolveWorkspaceContext: async () => context,
+        preflightT3Native: async () => {
+          throw Error("unexpected preflight");
+        },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "T3_STANDALONE_MOVE_UNSUPPORTED" });
+  await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
   delete f.input.switch;
   const run = (reuse = false) =>
     executeCreate(
@@ -127,4 +140,31 @@ test("preparing permits only the original intent, changed checkout blocks retry"
   const { git } = await import("../helpers/switch-t3-intent.ts");
   await git(path, "switch", "-c", "different");
   expect((await inspectHandoffs(path)).receipts[0]?.action).toBe("manual-reconciliation");
+});
+
+test("a replacement standalone checkout cannot inherit a preparing receipt", async () => {
+  const { git, identity } = await import("../helpers/switch-t3-intent.ts");
+  const f = await switchFixture(roots);
+  delete f.input.switch;
+  const root = f.input.workspacePath;
+  const path = f.root + "/replacement";
+  await git(root, "worktree", "add", "-b", "topic", path);
+  f.input.workspacePath = path;
+  f.input.branch = "topic";
+  f.fail("project.create", "after");
+  await expect(dispatchT3Handoff({ ...f.input, selected: await identity(path) })).rejects.toThrow();
+  const file = await f.path();
+  const before = await readFile(file);
+  const count = f.commands.length;
+  await git(root, "worktree", "move", path, path + "-old");
+  await git(root, "worktree", "add", "--force", path, "topic");
+  const selected = await identity(path);
+  for (const requireReceipt of [false, true]) {
+    await expect(dispatchT3Handoff({ ...f.input, selected, requireReceipt })).rejects.toMatchObject(
+      { code: "T3_WORKSPACE_CHANGED" },
+    );
+  }
+  expect((await inspectHandoffs(path)).receipts[0]?.action).toBe("manual-reconciliation");
+  expect(await readFile(file)).toEqual(before);
+  expect(f.commands).toHaveLength(count);
 });

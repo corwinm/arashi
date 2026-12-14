@@ -1,4 +1,4 @@
-import { navigation } from "../lib/t3-navigation.ts";
+import { navigation, threadTarget } from "../lib/t3-navigation.ts";
 import { realpath } from "node:fs/promises";
 import { mergeT3Settings } from "../lib/t3-settings.ts";
 import type { T3Settings } from "../lib/t3-settings.ts";
@@ -812,6 +812,7 @@ const handleSwitchError = (error: unknown): never => {
       info(
         `Permission: ${handoff.permission}; intent: ${handoff.intentId}; environment: ${handoff.environment.id ?? handoff.native?.environmentId ?? "unknown"}; project: ${handoff.project.id ?? handoff.native?.projectId ?? "unknown"}; thread: ${handoff.thread.id ?? handoff.native?.threadId ?? "unknown"}; message: ${handoff.native?.messageId ?? "unknown"}`,
       );
+      if (handoff.navigation) info("Thread link: " + handoff.navigation.url);
       info(handoff.retry.guidance);
     }
   }
@@ -1413,5 +1414,6 @@ function switchT3Output(
         workspacePath: "",
       };
   const { promptDigest: _digest, ...output } = { ...safe, promptDigest: "" };
-  return { ...output, intentId };
+  const target = result ? threadTarget(result) : undefined;
+  return { ...output, intentId, ...(target ? { navigation: target } : {}) };
 }
