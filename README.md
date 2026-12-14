@@ -86,6 +86,8 @@ Run `aw --help`, `aw <command> --help`, or use the [complete command reference](
 
 ## T3 readiness
 
+Native handoff requires matching stable T3 CLI and server versions 0.1.15 or later with orchestration protocol 2. Upgrade both together. Reconcile older receipts manually before starting another task.
+
 Use `aw doctor --t3 --path /path/to/checkout` to preview T3 prerequisites without creating a task. A passing preview is not authenticated readiness. `--t3-authenticated` explicitly consents to administrative authentication and a temporary read session; cleanup failure or unverified cleanup exits `1`.
 
 See the [doctor command guide](https://arashi.haphazard.dev/commands/doctor/) for readiness options and results.

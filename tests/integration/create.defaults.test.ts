@@ -1251,7 +1251,7 @@ describe("create defaults integration", () => {
     ]);
   });
 
-  test("T3 handoff suppresses configured launch defaults and reports structured stages", async () => {
+  test.each(["sesh", "rex"] as const)("T3 suppresses configured %s launch", async (launch) => {
     const stdout: string[] = [];
     const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
       stdout.push(String(chunk));
@@ -1268,9 +1268,10 @@ describe("create defaults integration", () => {
             dispatchT3Handoff: async (input) => {
               dispatchedWorkspace = input.workspacePath;
               return {
-                bridgeVersion: input.environment.serverVersion,
+                adapter: "native",
+                adapterVersion: "2",
                 dispatch: { status: "succeeded" },
-                environment: { id: "environment-1", serverVersion: "0.0.43" },
+                environment: { id: "environment-1", serverVersion: "0.1.15" },
                 permission: input.request.permission,
                 project: { created: true, id: "project-1", title: "Feature" },
                 promptDigest: input.request.promptDigest,
@@ -1287,13 +1288,13 @@ describe("create defaults integration", () => {
               return { command: [], disposition: "window", mode: "fallback" };
             },
             loadConfigWithFallback: async () =>
-              createLoadedConfig({ defaults: { create: { launch: "sesh", switch: true } } }),
+              createLoadedConfig({ defaults: { create: { launch, switch: true } } }),
             preflightT3Native: async () => ({
               baseDir: "/t3",
               cli: "t3",
               origin: "http://127.0.0.1:3773",
               environmentId: "environment-1",
-              serverVersion: "0.0.43",
+              serverVersion: "0.1.15",
               settings: {},
               config: {},
             }),
@@ -1361,7 +1362,7 @@ describe("create defaults integration", () => {
               cli: "t3",
               origin: "http://127.0.0.1:3773",
               environmentId: "environment-1",
-              serverVersion: "0.0.43",
+              serverVersion: "0.1.15",
               settings: {},
               config: {},
             }),
@@ -1403,11 +1404,71 @@ describe("create defaults integration", () => {
       error: {
         code: "T3_WORKSPACE_PREPARATION_FAILED",
         details: {
-          t3Handoff: { status: "failed", receiptPath: null },
+          t3Handoff: { adapterVersion: "2", status: "failed", receiptPath: null },
           moveSummary: { failedCount: 1 },
         },
       },
     });
+  });
+
+  test("uncertain T3 launch reports saved IDs without claiming the thread was never created", async () => {
+    const logs: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((message) => {
+      logs.push(String(message));
+    });
+    try {
+      expect(
+        await executeCreate(
+          branchName,
+          { t3: "Check the workspace" },
+          baseDeps({
+            preflightT3Native: async () => ({
+              baseDir: "/t3",
+              cli: "t3",
+              origin: "http://127.0.0.1:3773",
+              environmentId: "environment-1",
+              serverVersion: "0.1.15",
+              settings: {},
+              config: {},
+            }),
+            dispatchT3Handoff: async (input) => {
+              throw new T3HandoffError(
+                "T3_DISPATCH_UNCERTAIN",
+                "Lost acknowledgement",
+                {},
+                {
+                  adapter: "native",
+                  adapterVersion: "2",
+                  status: "indeterminate",
+                  dispatch: { status: "indeterminate" },
+                  environment: { id: "environment-1", serverVersion: "0.1.15" },
+                  permission: input.request.permission,
+                  project: { id: "project-1", created: false, title: null },
+                  thread: { id: null, title: null },
+                  native: {
+                    environmentId: "environment-1",
+                    projectId: "project-1",
+                    threadId: "saved-thread",
+                    messageId: "saved-message",
+                    phase: "submitting",
+                  },
+                  promptDigest: input.request.promptDigest,
+                  receiptPath: "/workspace/receipt.json",
+                  retry: { safe: false, guidance: "Reconcile first." },
+                  ui: { exactThread: false, kind: "none", mode: "none", status: "skipped" },
+                  workspacePath: input.workspacePath,
+                },
+              );
+            },
+          }),
+        ),
+      ).toBe(1);
+    } finally {
+      log.mockRestore();
+    }
+    expect(logs.join("\n")).toContain("saved-thread");
+    expect(logs.join("\n")).toContain("saved-message");
+    expect(logs.join("\n")).not.toContain("T3 thread: not created");
   });
 
   test("preserves successful creation details when T3 dispatch definitely fails", async () => {
@@ -1429,7 +1490,8 @@ describe("create defaults integration", () => {
             },
             dispatchT3Handoff: async (input) => {
               const result: T3HandoffResult = {
-                bridgeVersion: input.environment.serverVersion,
+                adapter: "native",
+                adapterVersion: "2",
                 dispatch: { status: "failed" },
                 environment: { id: null, serverVersion: null },
                 error: { code: "T3_AUTH_FAILED", message: "not paired" },
@@ -1455,7 +1517,7 @@ describe("create defaults integration", () => {
               cli: "t3",
               origin: "http://127.0.0.1:3773",
               environmentId: "environment-1",
-              serverVersion: "0.0.43",
+              serverVersion: "0.1.15",
               settings: {},
               config: {},
             }),
@@ -1530,7 +1592,8 @@ describe("create defaults integration", () => {
             dispatchT3Handoff: async (input) => {
               expect(input.dryRun).toBe(true);
               return {
-                bridgeVersion: input.environment.serverVersion,
+                adapter: "native",
+                adapterVersion: "2",
                 dispatch: { status: "planned" },
                 environment: { id: null, serverVersion: null },
                 permission: input.request.permission,
@@ -1552,7 +1615,7 @@ describe("create defaults integration", () => {
                 cli: "t3",
                 origin: "http://127.0.0.1:3773",
                 environmentId: "environment-1",
-                serverVersion: "0.0.43",
+                serverVersion: "0.1.15",
                 settings: {},
                 config: {},
               };
@@ -1585,6 +1648,9 @@ describe("create defaults integration", () => {
     await expect(
       executeCreate(branchName, { launch: true, t3: "task" }, dependencies),
     ).rejects.toMatchObject({ code: "T3_LAUNCH_CONFLICT" });
+    await expect(
+      executeCreate(branchName, { rex: true, t3: "task" }, dependencies),
+    ).rejects.toMatchObject({ code: "T3_LAUNCH_CONFLICT" });
     expect(resolved).toBe(false);
   });
 
@@ -1605,7 +1671,7 @@ describe("create defaults integration", () => {
             cli: "t3",
             origin: "http://127.0.0.1:3773",
             environmentId: "environment-1",
-            serverVersion: "0.0.43",
+            serverVersion: "0.1.15",
             settings: {},
             config: {},
           }),

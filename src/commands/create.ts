@@ -544,12 +544,22 @@ const printT3HandoffResult = (handoff: T3HandoffResult): void => {
   info(
     `T3 environment: ${handoff.environment.id ?? "unavailable"} (server ${handoff.environment.serverVersion ?? "unknown"})`,
   );
-  info(`T3 project: ${handoff.project.id ?? "not created"}`);
-  info(`T3 thread: ${handoff.thread.id ?? "not created"}`);
+  const uncertain = handoff.status === "indeterminate" || handoff.status === "dispatching";
+  const absent = uncertain ? "unconfirmed" : "not created";
+  info(`T3 project: ${handoff.project.id ?? absent}`);
+  info(`T3 thread: ${handoff.thread.id ?? absent}`);
+  if (uncertain && handoff.native) {
+    info(`Saved T3 project ID: ${handoff.native.projectId}`);
+    if (handoff.native.phase !== "preparing") {
+      info(`Saved T3 thread ID: ${handoff.native.threadId}`);
+      info(`Saved T3 message ID: ${handoff.native.messageId}`);
+    }
+  }
   info(`T3 dispatch: ${handoff.dispatch.status}`);
   info(`T3 UI: ${handoff.ui.status} (${handoff.ui.mode})`);
   if (handoff.receiptPath) info(`T3 receipt: ${handoff.receiptPath}`);
-  info("Select the reported project/thread in a connected desktop or mobile client.");
+  if (handoff.thread.id)
+    info("Select the reported project/thread in a connected desktop or mobile client.");
   if (handoff.retry.guidance) info(handoff.retry.guidance);
 };
 
@@ -2255,7 +2265,7 @@ export async function executeCreate(
           : "indeterminate";
       t3Handoff = handoffError.result ?? {
         adapter: "native",
-        adapterVersion: "1",
+        adapterVersion: "2",
         dispatch: { status },
         environment: { id: null, serverVersion: null },
         error: { code: handoffError.code, message: handoffError.message },

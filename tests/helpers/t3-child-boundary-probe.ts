@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import {
   nativeChildEnvironment,
   readT3CliVersion,
@@ -16,7 +16,7 @@ if (!process.versions.bun) {
   throw new Error("Bun application boundary required");
 }
 const run = promisify(execFile);
-const root = await mkdtemp(join(tmpdir(), "arashi-child-boundary-"));
+const root = await realpath(await mkdtemp(join(tmpdir(), "arashi-child-boundary-")));
 const cwd = join(root, "checkout 'quoted' \"double\" space");
 const baseDir = join(root, "profile 'quoted' \"double\" $(touch shell-marker)");
 const cli = join(root, "t3 'quoted' \"double\" executable");
@@ -62,7 +62,7 @@ if (match < 0 || !cliExact || !cwdExact || !profileExact || !isolated) {
 const operation = match === 0 ? 'version' : match < 3 ? 'issue' : match === 3 ? 'revoke' : 'list';
 // Allowlisted argv/CWD and environment KEYS only; never output credentials or bodies.
 appendFileSync(${JSON.stringify(ledgerPath)}, JSON.stringify({ operation, argv: [process.argv[1], ...argv], cliExact, cwd: process.cwd(), cwdExact, profileExact, envKeys: Object.keys(process.env).sort() }) + '\\n');
-if (operation === 'version') console.log('t3 v0.0.43');
+if (operation === 'version') console.log('t3 v0.1.15');
 else if (operation === 'issue') console.log(JSON.stringify({ sessionId: 'fixture-session', token: 'fixture-only-token' }));
 else if (operation === 'list') console.log('[]');
 else console.log('revoked');
@@ -82,7 +82,7 @@ else console.log('revoked');
     throw new Error("fixture startup calibration failed");
   }
   await writeFile(ledgerPath, "");
-  if ((await readT3CliVersion(cli, cwd)) !== "0.0.43") {
+  if ((await readT3CliVersion(cli, cwd)) !== "0.1.15") {
     throw new Error("ordinary version failed");
   }
   if (
@@ -91,7 +91,7 @@ else console.log('revoked');
       cwd,
       { readiness: { deadline: performance.now() + 15_000 } },
       { T3CODE_HOME: baseDir },
-    )) !== "0.0.43"
+    )) !== "0.1.15"
   ) {
     throw new Error("bounded version failed");
   }

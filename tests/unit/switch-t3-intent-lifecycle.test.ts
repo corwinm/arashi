@@ -69,7 +69,7 @@ test.each(["failed", "submitting"])(
   "A21 create consults unresolved switch $0 sibling",
   async (state) => {
     const f = await switchFixture(roots);
-    f.fail(state === "failed" ? "project.create" : "thread.turn.start", "before");
+    f.fail(state === "failed" ? "project.create" : "orchestration.launchThread", "before");
     await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
     const before = f.commands.length;
     delete f.input.switch;
@@ -94,7 +94,7 @@ test.each(["revoke", "release"])("A26 known acceptance survives $0 failure", asy
     result: { status: "succeeded", dispatch: { status: "succeeded" } },
   });
   expect((await f.receipt()).status).toBe("succeeded");
-  expect(f.commands.filter((v) => v.type === "thread.turn.start")).toHaveLength(1);
+  expect(f.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
   if (kind === "release")
     expect(await readFile((await t3ReceiptPath(f.input.workspacePath)) + ".lock")).toBeDefined();
 });

@@ -111,10 +111,16 @@ test.each(
         receipt.native.phase = state === "switch-failed" ? "preparing" : "submitting";
         receipt.dispatch.status = receipt.status;
         if (state === "switch-failed") {
-          receipt.preparation = { project: "confirmed", thread: "confirmed" };
+          receipt.preparation = { project: "confirmed", thread: "not-attempted" };
+          receipt.thread.id = null;
+          f.threads.splice(0);
+          f.messages.splice(0);
         }
         await f.write(receipt);
         if (state === "switch-submitting") {
+          receipt.preparation.thread = "requesting";
+          receipt.thread.id = null;
+          await f.write(receipt);
           f.messages.splice(0);
         }
       }
@@ -132,7 +138,7 @@ test.each(
       const result = await dispatchT3Handoff(f.input);
       expect(result).toMatchObject({ status: "succeeded", workspacePath: f.input.workspacePath });
       expect(result.receiptPath).toBe(await f.path());
-      const tasks = f.commands.slice(before).filter((v) => v.type === "thread.turn.start");
+      const tasks = f.commands.slice(before).filter((v) => v.type === "orchestration.launchThread");
       expect(tasks).toHaveLength(state === "switch-accepted" && intent === "same" ? 0 : 1);
     } else {
       await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
@@ -180,7 +186,7 @@ test.each(positions)(
       await owner.catch(() => {});
       f.input.switch = descriptor;
     }
-    expect(f.commands.filter((v) => v.type === "thread.turn.start")).toHaveLength(1);
+    expect(f.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
   },
 );
 test.each(positions)(

@@ -66,10 +66,11 @@ const server = Bun.serve({hostname:'127.0.0.1',port:0,
     const policy = load('policy.json');
     if (url.pathname === '/ws') {
       const ticket = url.searchParams.get('wsTicket');
-      if (request.method !== 'GET' || url.searchParams.get('orchestrationProtocol') !== '1' || [...url.searchParams.keys()].some(k => !['wsTicket','orchestrationProtocol'].includes(k)) || !sessions().some(s => ticket === s.ticket) || !policy.ws.length) return denied('socket');
+      if (request.method !== 'GET' || url.searchParams.get('orchestrationProtocol') !== '2' || [...url.searchParams.keys()].some(k => !['wsTicket','orchestrationProtocol'].includes(k)) || !sessions().some(s => ticket === s.ticket) || !policy.ws.length) return denied('socket');
       if (server.upgrade(request)) return;
       return denied('socket');
     }
+    if (url.pathname === '/api/orchestration/shell' && request.headers.get('x-t3-orchestration-protocol') !== '2') return denied('protocol');
     if (url.search || !policy.http.includes(request.method + ' ' + url.pathname)) return denied('http');
     const body = await request.text();
     if (request.method === 'POST' && body !== '{}') return denied('body');
@@ -82,11 +83,11 @@ const server = Bun.serve({hostname:'127.0.0.1',port:0,
     if (foundation && url.pathname === '/.well-known/t3/environment') return Response.json(foundation.descriptor);
     if (foundation && url.pathname === '/api/auth/session') return Response.json(foundation.session);
     if (foundation && url.pathname === '/api/orchestration/shell') return Response.json(foundation.shell, {status:foundation.shellStatus ?? 200});
-    if (url.pathname === '/.well-known/t3/environment') return Response.json({environmentId:'environment-1',serverVersion:'0.0.43',orchestrationProtocolVersion:1,platform:{os:process.platform}});
+    if (url.pathname === '/.well-known/t3/environment') return Response.json({environmentId:'environment-1',serverVersion:'0.1.15',orchestrationProtocolVersion:2,platform:{os:process.platform}});
     if (foundation && url.pathname === '/api/auth/websocket-ticket' && Object.hasOwn(foundation,'ticket')) return Response.json({ticket:foundation.ticket});
     if (url.pathname === '/api/auth/websocket-ticket') return Response.json({ticket:sessions().find(s => request.headers.get('authorization') === 'Bearer ' + s.token).ticket});
     if (url.pathname === '/api/auth/session') return Response.json({authenticated:true,scopes:['orchestration:read','orchestration:operate']});
-    if (url.pathname === '/api/orchestration/shell') return Response.json({snapshotSequence:0,projects:[],threads:[],updatedAt:'2026-01-01T00:00:00.000Z'});
+    if (url.pathname === '/api/orchestration/shell') return Response.json({schemaVersion:1,archivedThreads:[],snapshotSequence:0,projects:[],threads:[],updatedAt:'2026-01-01T00:00:00.000Z'});
     return denied('route');
   },
   websocket:{
@@ -124,7 +125,7 @@ const log = event => appendFileSync(root + '/effects.jsonl',JSON.stringify(event
 if (!policy.process.some(p => JSON.stringify(p.argv.slice(1)) === JSON.stringify(argv) && p.cwd === process.cwd() && JSON.stringify(p.envKeys) === JSON.stringify(Object.keys(process.env).toSorted()))) {log({kind:'denied',boundary:'executable'});process.exit(1);}
 log({kind:'process',argv:[process.argv[1],...argv],cwd:process.cwd(),envKeys:Object.keys(process.env).toSorted()});
 const save = sessions => writeFileSync(root + '/sessions.json',JSON.stringify(sessions),{mode:0o600});
-if (argv[0] === '--version') console.log('t3 v0.0.43');
+if (argv[0] === '--version') console.log('t3 v0.1.15');
 else if (argv[2] === 'issue') {
   const sessions=load('sessions.json');
   if (sessions.length) process.exit(1);
@@ -528,7 +529,7 @@ export async function createReadinessFixture() {
         const url = new URL("/ws", origin);
         url.protocol = "ws:";
         url.searchParams.set("wsTicket", ticket);
-        url.searchParams.set("orchestrationProtocol", "1");
+        url.searchParams.set("orchestrationProtocol", "2");
         const socket = new WebSocket(url);
         sockets.add(socket);
         await new Promise<void>((resolve, reject) => {

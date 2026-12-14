@@ -146,7 +146,7 @@ test.each(["old", "new", "missing"])(
   "A26 surviving $0 receipt after rename never blind resend",
   async (surviving) => {
     const f = await switchFixture(roots);
-    f.fail("thread.turn.start", "after");
+    f.fail("orchestration.launchThread", "after");
     await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
     const old = await f.receipt();
     expect(old.native.phase).toBe("submitting");
@@ -156,6 +156,8 @@ test.each(["old", "new", "missing"])(
         ...old,
         dispatch: { status: "succeeded" },
         native: { ...old.native, phase: "accepted" },
+        preparation: { project: "confirmed", thread: "confirmed" },
+        thread: { id: old.native.threadId, title: null },
         status: "succeeded",
       };
       await f.write(next);
@@ -203,7 +205,7 @@ test.each(["linux", "darwin", "win32"] as const)(
       return transport(url, init);
     }) as typeof fetch;
     await dispatchT3Handoff(f.input);
-    expect(f.commands.filter((v) => v.type === "thread.turn.start")).toHaveLength(1);
+    expect(f.commands.filter((v) => v.type === "orchestration.launchThread")).toHaveLength(1);
   },
 );
 test.each(["root", "switch-directory", "lock", "temporary"])(

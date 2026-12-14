@@ -24,6 +24,41 @@ const durable = async (path: string, value: unknown) => {
   }
 };
 await durable(configuration.statePath, state);
+async function applyCommand(command: Record<string, unknown>): Promise<Record<string, unknown>> {
+  state.commands.push(command);
+  if (command.type === "project.create")
+    state.projects.push({
+      id: command.projectId,
+      workspaceRoot: command.workspaceRoot,
+      deletedAt: null,
+    });
+  if (command.type === "orchestration.launchThread")
+    state.threads.push({
+      id: command.threadId,
+      projectId: command.projectId,
+      worktreePath: null,
+      deletedAt: null,
+    });
+  if (command.type === "orchestration.launchThread" && configuration.savedMessage !== false)
+    state.messages.push({
+      id: (command.initialMessage as Command).messageId,
+      threadId: command.threadId,
+      role: "user",
+    });
+  await durable(configuration.statePath, state);
+  if (command.type === "orchestration.launchThread" && configuration.stage === "task-accepted") {
+    await durable(configuration.hitPath, { stage: "task-accepted" });
+    process.kill(process.pid, "SIGKILL");
+  }
+  return command.type === "project.create"
+    ? state.projects.at(-1)!
+    : {
+        threadId: command.threadId,
+        resumed: false,
+        sequence: 1,
+        projection: { thread: state.threads.at(-1), messages: state.messages },
+      };
+}
 const dependencies: T3HandoffDependencies & {
   receiptProbe?: (stage: string, boundary: number, path: string) => Promise<void>;
 } = {
@@ -32,37 +67,32 @@ const dependencies: T3HandoffDependencies & {
     if (endpoint.endsWith("environment"))
       return Response.json({
         environmentId: "environment-1",
-        serverVersion: "0.0.43",
-        orchestrationProtocolVersion: 1,
+        serverVersion: "0.1.15",
+        orchestrationProtocolVersion: 2,
       });
-    if (endpoint.endsWith("snapshot"))
-      return Response.json({ projects: state.projects, threads: state.threads });
-    if (endpoint.includes("/threads/"))
-      return Response.json({ thread: { messages: state.messages } });
-    const command = JSON.parse(String(init?.body)) as Command;
-    state.commands.push(command);
-    if (command.type === "project.create")
-      state.projects.push({
-        id: command.projectId,
-        workspaceRoot: command.workspaceRoot,
-        deletedAt: null,
+    if (endpoint === "/api/auth/session")
+      return Response.json({
+        authenticated: true,
+        sessionMethod: "bearer-access-token",
+        scopes: ["orchestration:read", "orchestration:operate"],
       });
-    if (command.type === "thread.create")
-      state.threads.push({
-        id: command.threadId,
-        projectId: command.projectId,
-        worktreePath: null,
-        deletedAt: null,
+    if (endpoint === "/api/projects") return Response.json({ projects: state.projects });
+    if (endpoint.includes("/threads/")) {
+      if (new Headers(init?.headers).get("x-t3-orchestration-protocol") !== "2")
+        throw Error("protocol");
+      return Response.json({
+        snapshotSequence: 1,
+        projection: {
+          thread: state.threads.find((t) => endpoint.endsWith("/" + t.id)),
+          messages: state.messages,
+        },
       });
-    if (command.type === "thread.turn.start" && configuration.savedMessage !== false)
-      state.messages.push({ id: (command.message as Command).messageId, role: "user" });
-    await durable(configuration.statePath, state);
-    if (command.type === "thread.turn.start" && configuration.stage === "task-accepted") {
-      await durable(configuration.hitPath, { stage: "task-accepted" });
-      process.kill(process.pid, "SIGKILL");
     }
-    return Response.json({ sequence: state.commands.length });
+    if (endpoint !== "/api/projects/mutate") throw Error("unexpected route");
+    return Response.json(await applyCommand(JSON.parse(String(init?.body))));
   }) as typeof fetch,
+  launchThread: (payload) => applyCommand({ ...payload, type: "orchestration.launchThread" }),
+
   getConfig: async () => nativeConfig(),
   receiptProbe: async (stage, boundary, path) => {
     if (stage !== configuration.stage || boundary !== configuration.boundary) return;
@@ -74,7 +104,7 @@ const dependencies: T3HandoffDependencies & {
     exitCode: 0,
     stderr: "",
     stdout: command.includes("--version")
-      ? "t3 v0.0.43"
+      ? "t3 v0.1.15"
       : command.includes("issue")
         ? JSON.stringify({ sessionId: "session-1", token: "fixture-token" })
         : "revoked",

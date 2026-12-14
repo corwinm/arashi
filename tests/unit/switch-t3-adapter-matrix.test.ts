@@ -17,8 +17,8 @@ describe("issue392 A16 inherited predispatch recheck and physical project matchi
     async (kind) => {
       const f = await nativeTransportFixture(roots);
       if (kind === "environment") f.runtime.environmentId = "environment-other";
-      if (kind === "server-version") f.runtime.serverVersion = "0.0.44";
-      if (kind === "CLI-version") f.cli("0.0.44");
+      if (kind === "server-version") f.runtime.serverVersion = "0.1.16";
+      if (kind === "CLI-version") f.cli("0.1.16");
       await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({
         code: kind === "CLI-version" ? "T3_VERSION_MISMATCH" : "T3_ENVIRONMENT_CHANGED",
       });
@@ -52,7 +52,7 @@ describe("issue392 A16 inherited predispatch recheck and physical project matchi
           kind === "none" ? 1 : 0,
         );
         if (kind !== "none") expect(result.project.id).toBe("existing-project");
-        expect(f.commands.filter((c) => c.type === "thread.turn.start")).toHaveLength(1);
+        expect(f.commands.filter((c) => c.type === "orchestration.launchThread")).toHaveLength(1);
       }
     },
   );
@@ -72,16 +72,11 @@ describe("issue392 A17 inherited exact native transport/body/CWD and directive r
     const f = await nativeTransportFixture(roots, text, child);
     const result = await dispatchT3Handoff(f.input);
     expect(result).toMatchObject({ status: "succeeded", ui: { mode: "none", status: "skipped" } });
-    expect(f.commands.map((c) => c.type)).toEqual([
-      "project.create",
-      "thread.create",
-      "thread.turn.start",
-    ]);
+    expect(f.commands.map((c) => c.type)).toEqual(["project.create", "orchestration.launchThread"]);
     expect(f.commands[0]!.workspaceRoot).toBe(f.workspacePath);
-    expect(f.commands[1]!.worktreePath).toBeNull();
-    expect(f.commands[2]!.message).toMatchObject({ text, attachments: [], role: "user" });
+    expect(f.commands[1]!.workspaceStrategy).toEqual({ type: "root" });
+    expect(f.commands[1]!.initialMessage).toMatchObject({ text, attachments: [] });
     expect(f.commands[1]!.runtimeMode).toBe("full-access");
-    expect(f.commands[2]!.runtimeMode).toBe("full-access");
     expect(f.processes.map((p) => p.command)).toEqual([
       ["t3", "--version"],
       [
@@ -128,13 +123,13 @@ describe("issue392 A28 actual native persistence and public error/output surface
     const output = captureOutput();
     if (surface === "error") f.failTask();
     const outcome = await dispatchT3Handoff(f.input).catch((error: unknown) => error);
-    expect(f.commands.filter((c) => c.type === "thread.turn.start")).toHaveLength(1);
+    expect(f.commands.filter((c) => c.type === "orchestration.launchThread")).toHaveLength(1);
     let text: string;
     if (surface === "receipt") text = await readFile(await t3ReceiptPath(f.workspacePath), "utf8");
     else if (surface === "stdout") text = output.stdout();
     else if (surface === "stderr") text = output.stderr();
     else {
-      expect(outcome).toMatchObject({ code: "T3_UNREACHABLE" });
+      expect(outcome).toMatchObject({ code: "T3_HANDOFF_FAILED" });
       text = JSON.stringify(outcome);
     }
     expect(text).not.toContain(canary);

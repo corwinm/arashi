@@ -66,8 +66,8 @@ export async function withSelectionReadFixture(
     f.allowWs("Pong");
     const descriptor = {
       environmentId: "environment-1",
-      serverVersion: "0.0.43",
-      orchestrationProtocolVersion: 1,
+      serverVersion: "0.1.15",
+      orchestrationProtocolVersion: 2,
       platform: { os: process.platform, arch: process.arch },
       capabilities: { repositoryIdentity: true, connectionProbe: true },
     };
@@ -99,6 +99,8 @@ export async function withSelectionReadFixture(
         extension: "CANARY-catalog",
       },
       shell: {
+        schemaVersion: 1,
+        archivedThreads: [],
         snapshotSequence: 0,
         updatedAt: "2026-01-01T00:00:00.000Z",
         projects: [

@@ -85,7 +85,7 @@ test.each(["provider", "model", "effort"])(
   "A24 pinned $0 removed from live catalog rejects continuation",
   async (leaf) => {
     const f = await switchFixture(roots);
-    f.fail("thread.create", "after");
+    f.fail("project.create", "after");
     await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
     const before = f.commands.length;
     const config = nativeConfig();
@@ -101,7 +101,7 @@ test.each(["provider", "model", "effort"])(
     f.dependencies.getConfig = async () => config;
     await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
     expect(f.commands).toHaveLength(before);
-    expect(f.commands.some((v) => v.type === "thread.turn.start")).toBe(false);
+    expect(f.commands.some((v) => v.type === "orchestration.launchThread")).toBe(false);
   },
 );
 test("A19 stable saved literal later reuse after deliberate followups", async () => {

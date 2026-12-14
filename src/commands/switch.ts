@@ -577,7 +577,10 @@ async function executeSwitchSelected(
       const unknownBlockingIntent =
         !result &&
         Boolean(code && /^T3_(?:HANDOFF_LOCKED|UNRESOLVED_HANDOFF|RECEIPT_|LOCK_)/u.test(code));
-      if (!result && code === "T3_HANDOFF_LOCKED") {
+      if (code === "T3_THREAD_UNAVAILABLE") {
+        output.retry.guidance =
+          "The task was accepted, but the saved thread could not be verified. Check the original T3 environment. Do not resubmit the task.";
+      } else if (!result && code === "T3_HANDOFF_LOCKED") {
         output.retry.guidance =
           "Preserve the shared lock. Confirm its owner has stopped and reconcile saved native evidence before manual lock removal; do not bypass it with another intent.";
       } else if (!result && code && /^T3_(?:UNRESOLVED_HANDOFF|RECEIPT_|LOCK_)/u.test(code)) {
@@ -598,7 +601,10 @@ async function executeSwitchSelected(
       const intentHint = unknownBlockingIntent
         ? "Recover the original saved handoff using its original command and intent before retrying the requested handoff."
         : `Keep --t3-intent ${savedIntent}.`;
-      output.retry.guidance += ` Exact checkout: ${cleanDisplay(workspacePath)}; select it with --path.${scopeHint} ${intentHint} Reuse the original inline --t3 task or UTF-8 --prompt-file bytes in environment ${output.environment.id ?? "not yet verified"}. Retries reconcile saved evidence; an uncertain submission is never resent.`;
+      if (result?.adapterVersion === "1")
+        output.retry.guidance += ` Exact checkout: ${cleanDisplay(workspacePath)}. Saved intent: ${savedIntent}.`;
+      else
+        output.retry.guidance += ` Exact checkout: ${cleanDisplay(workspacePath)}; select it with --path.${scopeHint} ${intentHint} Reuse the original inline --t3 task or UTF-8 --prompt-file bytes in environment ${output.environment.id ?? "not yet verified"}. Retries reconcile saved evidence; an uncertain submission is never resent.`;
       if (!output.receiptPath && typeof recovery.receiptPath === "string") {
         output.receiptPath = recovery.receiptPath;
       }
@@ -1336,11 +1342,13 @@ function sanitizedHandoff(result: T3HandoffResult): T3HandoffResult {
     retry: {
       safe: false,
       guidance:
-        result.dispatch.status === "succeeded"
-          ? "Task accepted. Manually select the reported native project/thread; no UI opened. Preserve acceptance and saved IDs; retries reconcile acceptance without resubmitting."
-          : result.native?.phase === "preparing"
-            ? "Reconcile saved preparation IDs using official project/thread evidence. Same-intent preparation may continue only after positive evidence permits it; never bypass uncertainty with a fresh intent."
-            : "Retry only for read-only reconciliation of the saved user message in the original environment. An uncertain submission is never resent; never bypass it with a fresh intent.",
+        result.adapterVersion === "1"
+          ? "Reconcile this legacy T3 receipt manually. Automatic retry is blocked."
+          : result.dispatch.status === "succeeded"
+            ? "Task accepted. Manually select the reported native project/thread; no UI opened. Preserve acceptance and saved IDs; retries reconcile acceptance without resubmitting."
+            : result.native?.phase === "preparing"
+              ? "Reconcile saved preparation IDs using official project/thread evidence. A retry may start the task once T3 confirms the exact project; never bypass uncertainty with a fresh intent."
+              : "Retry only for read-only reconciliation of the saved user message in the original environment. An uncertain submission is never resent; never bypass it with a fresh intent.",
     },
     status: result.status,
     thread: { id: clean(result.thread?.id), title: null },

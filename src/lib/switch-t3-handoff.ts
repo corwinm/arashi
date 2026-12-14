@@ -1,3 +1,4 @@
+import { launchT3Task } from "./t3-launch.ts";
 import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { exec } from "./git.ts";
@@ -6,7 +7,6 @@ import { T3HandoffError } from "./t3-error.ts";
 import {
   acquireReceiptLock,
   persistReceipt,
-  projectUsesWorkspace,
   readReceipt,
   secureReceiptDirectory,
   t3ReceiptPath,
@@ -19,16 +19,10 @@ import type {
 } from "./t3-handoff.ts";
 import {
   identifier,
+  receiptOptionId,
   nativeChildEnvironment,
-  readT3CliVersion,
-  readT3Config,
   record,
-  records,
-  resolveT3Selection,
-  t3Http,
-  verifyT3Protocol,
-  verifyT3Version,
-  withT3Session,
+  withVerifiedT3Session,
 } from "./t3-native.ts";
 import type { T3NativeEnvironment } from "./t3-native.ts";
 import { randomUUID } from "node:crypto";
@@ -235,7 +229,7 @@ function projectReceipt(receipt: SwitchReceipt): SwitchReceipt {
     updatedAt: receipt.updatedAt,
     status: receipt.status,
     adapter: "native",
-    adapterVersion: "1",
+    adapterVersion: receipt.adapterVersion,
     workspacePath: receipt.workspacePath,
     permission: receipt.permission,
     promptDigest: receipt.promptDigest,
@@ -255,9 +249,11 @@ function projectReceipt(receipt: SwitchReceipt): SwitchReceipt {
     receiptPath: receipt.receiptPath,
     retry: {
       guidance:
-        receipt.status === "succeeded"
-          ? "Task accepted. Manually select the reported project/thread in the connected T3 client; no host UI opened."
-          : "Reconcile saved project/thread/message IDs in the original environment. Retry this exact path and intent with the same prompt; never choose a new intent to bypass uncertainty.",
+        receipt.adapterVersion === "1"
+          ? "Reconcile this legacy T3 receipt manually. Automatic retry is blocked."
+          : receipt.status === "succeeded"
+            ? "Task accepted. Manually select the reported project/thread in the connected T3 client; no host UI opened."
+            : "Reconcile saved project/thread/message IDs in the original environment. Retry this exact path and intent with the same prompt; never choose a new intent to bypass uncertainty.",
       safe: false,
     },
     preparation: { project: receipt.preparation.project, thread: receipt.preparation.thread },
@@ -328,6 +324,7 @@ async function switchReceipts(
       value!.receiptPath !== path ||
       value!.workspacePath !== workspace ||
       !sameIdentity(record(value!.selectedGitIdentity) as unknown as SwitchGitIdentity, identity) ||
+      !["1", "2"].includes(value!.adapterVersion!) ||
       !nativeFields(native) ||
       typeof preparation.project !== "string" ||
       !["not-attempted", "requesting", "confirmed"].includes(preparation.project) ||
@@ -368,7 +365,7 @@ async function switchReceipts(
         !value!.selection.options.every(
           (option) =>
             option &&
-            identifier(option.id) &&
+            receiptOptionId(option.id) &&
             (typeof option.value === "string" ||
               typeof option.value === "boolean" ||
               (typeof option.value === "number" && Number.isFinite(option.value))),
@@ -418,6 +415,9 @@ async function switchReceipts(
       value!.dispatch.status === "succeeded" ||
       native.phase === "accepted";
     if (
+      (value!.adapterVersion === "2" &&
+        ((native.phase === "preparing" && preparation.thread !== "not-attempted") ||
+          (native.phase === "submitting" && preparation.thread !== "requesting"))) ||
       (value!.project.created !== null && typeof value!.project.created !== "boolean") ||
       (preparation.project === "confirmed" && value!.project.id !== native.projectId) ||
       (preparation.project !== "confirmed" && value!.project.id !== null) ||
@@ -426,7 +426,12 @@ async function switchReceipts(
       (preparation.thread !== "confirmed" && value!.thread.id !== null) ||
       (progressed &&
         (preparation.project !== "confirmed" ||
-          preparation.thread !== "confirmed" ||
+          (preparation.thread !== "confirmed" &&
+            !(
+              value!.adapterVersion === "2" &&
+              native.phase === "submitting" &&
+              preparation.thread === "requesting"
+            )) ||
           !value!.selection)) ||
       (success &&
         !(
@@ -639,6 +644,12 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
           );
         }
       }
+      if (existing.adapterVersion !== "2")
+        failure(
+          "T3_DUPLICATE_HANDOFF_BLOCKED",
+          "Reconcile this legacy T3 receipt manually before another launch.",
+          publicResult(existing),
+        );
       if (existing.native!.environmentId !== input.environment.environmentId) {
         failure(
           "T3_ENVIRONMENT_CHANGED",
@@ -664,7 +675,7 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
       updatedAt: now,
       status: "dispatching",
       adapter: "native",
-      adapterVersion: "1",
+      adapterVersion: "2",
       workspacePath: workspace,
       permission: input.request.permission,
       promptDigest: input.request.promptDigest,
@@ -711,222 +722,40 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
       await save("initial");
     }
     try {
-      const descriptor = await t3Http(
-        input.environment.origin,
-        undefined,
-        dependencies,
-      )("/.well-known/t3/environment");
-      verifyT3Version(descriptor.serverVersion);
-      verifyT3Protocol(descriptor);
-      if (
-        descriptor.environmentId !== receipt.native!.environmentId ||
-        descriptor.serverVersion !== input.environment.serverVersion
-      ) {
-        failure("T3_ENVIRONMENT_CHANGED", "The selected T3 environment changed after preflight.");
-      }
-      if (
-        (await readT3CliVersion(input.environment.cli, workspace, dependencies)) !==
-        descriptor.serverVersion
-      ) {
-        failure(
-          "T3_VERSION_MISMATCH",
-          "The selected official CLI/server versions changed after preflight.",
-        );
-      }
-      return await withT3Session(
+      return await withVerifiedT3Session(
         input.environment,
         workspace,
         dependencies,
         async (request, token) => {
-          const config = await (dependencies.getConfig ?? readT3Config)(
-            input.environment.origin,
-            token,
+          await launchT3Task(
+            receipt,
+            input.environment,
+            dependencies,
             request,
+            token,
+            input.request.prompt,
+            async (stage) => {
+              if (stage === "selection") {
+                const selection = receipt.selection!;
+                const effort = selection.options.find((o) =>
+                  ["effort", "reasoningEffort"].includes(o.id),
+                )?.value;
+                receipt.pinnedSettings = {
+                  ...receipt.pinnedSettings,
+                  model: selection.model,
+                  provider: selection.instanceId,
+                  ...(typeof effort === "string" ? { effort } : {}),
+                };
+              }
+              await save(stage);
+            },
+            () =>
+              revalidateSwitchGitIdentity(
+                workspace,
+                input.switch.selectedGitIdentity,
+                input.branch,
+              ),
           );
-          const snapshot = await request("/api/orchestration/snapshot");
-          if (!Array.isArray(snapshot.projects) || !Array.isArray(snapshot.threads)) {
-            failure("T3_RESPONSE_INVALID", "Native snapshot is incompatible.");
-          }
-          const projects = records(snapshot.projects),
-            threads = records(snapshot.threads);
-          const matches: Record<string, unknown>[] = [];
-          for (const candidate of projects) {
-            if (
-              candidate.deletedAt === null &&
-              (await projectUsesWorkspace(candidate.workspaceRoot, workspace))
-            )
-              matches.push(candidate);
-          }
-          if (matches.length > 1) {
-            failure(
-              "T3_PROJECT_AMBIGUOUS",
-              "Multiple native projects use this exact checkout. Reconcile them before retrying.",
-            );
-          }
-          const recordedProject = projects.find(
-            (candidate) => candidate.id === receipt.native!.projectId,
-          );
-          if (recordedProject && !matches.includes(recordedProject)) {
-            failure(
-              "T3_PROJECT_CHANGED",
-              "Saved project changed, was deleted or no longer uses this exact checkout.",
-            );
-          }
-          let project = matches[0];
-          if (
-            receipt.preparation.project !== "not-attempted" &&
-            (!project || project.id !== receipt.native!.projectId)
-          ) {
-            failure(
-              "T3_PREPARATION_UNCERTAIN",
-              "The attempted saved project has no exact positive acceptance evidence. Do not create a replacement.",
-            );
-          }
-          if (project) {
-            const id = identifier(project.id);
-            if (!id) {
-              failure("T3_RESPONSE_INVALID", "Native project identifier is incompatible.");
-            }
-            receipt.native!.projectId = id!;
-            receipt.project = { created: existing?.project.created ?? false, id: id!, title: null };
-            receipt.preparation.project = "confirmed";
-          }
-          receipt.selection ??= resolveT3Selection(config, input.environment.settings, project);
-          const savedEffort = receipt.selection.options.find((option) =>
-            ["effort", "reasoningEffort"].includes(option.id),
-          )?.value;
-          const effort = typeof savedEffort === "string" ? savedEffort : undefined;
-          // Validate every pinned native option against today's official catalog;
-          // project/server defaults must not change an admitted intent's selection.
-          resolveT3Selection(
-            config,
-            { provider: receipt.selection.instanceId, model: receipt.selection.model },
-            { defaultModelSelection: receipt.selection },
-          );
-          receipt.pinnedSettings = {
-            ...receipt.pinnedSettings,
-            model: receipt.selection.model,
-            provider: receipt.selection.instanceId,
-            ...(effort ? { effort } : {}),
-          };
-          const post = async (command: Record<string, unknown>) => {
-            await revalidateSwitchGitIdentity(
-              workspace,
-              input.switch.selectedGitIdentity,
-              input.branch,
-            );
-            const acknowledgement = await request("/api/orchestration/dispatch", command);
-            if (typeof acknowledgement.sequence !== "number") {
-              failure(
-                "T3_RESPONSE_INVALID",
-                "Native acknowledgement is incompatible; reconcile saved IDs.",
-              );
-            }
-          };
-          if (!existing) {
-            await save("selection");
-          }
-          if (!project) {
-            receipt.preparation.project = "requesting";
-            await save("project-requesting");
-            await post({
-              commandId: "arashi-project-" + receipt.native!.projectId,
-              createdAt: now,
-              projectId: receipt.native!.projectId,
-              title: input.branch,
-              type: "project.create",
-              workspaceRoot: workspace,
-            });
-            receipt.project = { created: true, id: receipt.native!.projectId, title: null };
-            receipt.preparation.project = "confirmed";
-            await save("project-confirmed");
-            project = { deletedAt: null, id: receipt.native!.projectId, workspaceRoot: workspace };
-          }
-          const thread = threads.find((candidate) => candidate.id === receipt.native!.threadId);
-          if (
-            thread &&
-            (thread.projectId !== receipt.native!.projectId ||
-              thread.worktreePath !== null ||
-              thread.deletedAt !== null)
-          ) {
-            failure(
-              "T3_THREAD_CHANGED",
-              "Saved thread changed or no longer uses the exact project/checkout.",
-            );
-          }
-          if (
-            !thread &&
-            (receipt.native!.phase !== "preparing" ||
-              receipt.preparation.thread !== "not-attempted")
-          ) {
-            failure(
-              receipt.native!.phase === "preparing"
-                ? "T3_PREPARATION_UNCERTAIN"
-                : "T3_DISPATCH_UNCERTAIN",
-              "Saved attempted thread is not positively visible. Do not recreate it.",
-            );
-          }
-          if (!thread) {
-            receipt.preparation.thread = "requesting";
-            await save("thread-requesting");
-            await post({
-              branch: input.branch,
-              commandId: "arashi-thread-" + receipt.native!.threadId,
-              createdAt: now,
-              interactionMode: "default",
-              modelSelection: receipt.selection,
-              projectId: receipt.native!.projectId,
-              runtimeMode: receipt.permission,
-              threadId: receipt.native!.threadId,
-              title: input.branch,
-              type: "thread.create",
-              worktreePath: null,
-            });
-            receipt.preparation.thread = "confirmed";
-            receipt.thread = { id: receipt.native!.threadId, title: null };
-            await save("thread-confirmed");
-          } else {
-            receipt.preparation.thread = "confirmed";
-            receipt.thread = { id: receipt.native!.threadId, title: null };
-          }
-          if (accepted(receipt)) {
-            return publicResult(receipt);
-          }
-          if (receipt.native!.phase !== "preparing") {
-            const detail = await request("/api/orchestration/threads/" + receipt.native!.threadId);
-            if (
-              !records(record(detail.thread).messages).some(
-                (message) => message.id === receipt.native!.messageId && message.role === "user",
-              )
-            ) {
-              failure(
-                "T3_DISPATCH_UNCERTAIN",
-                "No positive evidence for the saved user message. Retry only for read-only reconciliation; never resubmit or choose a fresh intent.",
-              );
-            }
-          } else {
-            receipt.native!.phase = "submitting";
-            await save("submitting");
-            await post({
-              commandId: "arashi-turn-" + receipt.native!.messageId,
-              createdAt: now,
-              interactionMode: "default",
-              message: {
-                messageId: receipt.native!.messageId,
-                role: "user",
-                text: input.request.prompt,
-                attachments: [],
-              },
-              modelSelection: receipt.selection,
-              runtimeMode: receipt.permission,
-              threadId: receipt.native!.threadId,
-              type: "thread.turn.start",
-            });
-          }
-          receipt.native!.phase = "accepted";
-          receipt.status = "succeeded";
-          receipt.dispatch = { status: "succeeded" };
-          delete receipt.error;
           await save("accepted");
           return publicResult(receipt);
         },
@@ -941,7 +770,10 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
               "Native handoff failed. Reconcile the saved IDs before retrying.",
             );
       if (!accepted(receipt)) {
-        receipt.status = receipt.native!.phase === "preparing" ? "failed" : "indeterminate";
+        receipt.status =
+          receipt.native!.phase === "preparing" && receipt.preparation.project !== "requesting"
+            ? "failed"
+            : "indeterminate";
         receipt.dispatch = { status: receipt.status };
         receipt.error = { code: known.code, message: known.message };
         await save("failure");

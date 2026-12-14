@@ -38,7 +38,7 @@ async function seededCreate(mode: number, phase: "preparing" | "submitting" | "a
       receiptPath: path,
       permission: f.input.request.permission,
       promptDigest: f.input.request.promptDigest,
-      environment: { id: "environment-1", serverVersion: "0.0.43" },
+      environment: { id: "environment-1", serverVersion: "0.1.15" },
       project: { id: projectId, title: null, created: false },
       thread: { id: threadId, title: null },
       native: { environmentId: "environment-1", projectId, threadId, messageId, phase },
@@ -142,9 +142,9 @@ for (const command of ["create", "switch"]) {
         if (command === "create") delete f.input.switch;
         expect((await dispatchT3Handoff(f.input)).status).toBe("succeeded");
         expect((await stat(root)).mode & 0o777).toBe(0o700);
-        expect(f.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(
-          1,
-        );
+        expect(
+          f.commands.filter((command) => command.type === "orchestration.launchThread"),
+        ).toHaveLength(1);
       },
     );
   }

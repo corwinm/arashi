@@ -174,7 +174,15 @@ function project(value: unknown): T3ReadinessOutputData {
   requireValid(Array.isArray(value.findings));
   const findings = value.findings.map((raw) => {
     requireValid(object(raw) && codeValid(raw.code) && member(raw.severity, ["error", "warning"]));
-    return finding(raw.code, raw.severity);
+    const item = finding(raw.code, raw.severity);
+    if (
+      ["T3_VERSION_UNSUPPORTED", "T3_VERSION_MISMATCH", "T3_PROTOCOL_UNSUPPORTED"].includes(
+        raw.code,
+      ) &&
+      context.compatibilityMessage
+    )
+      item.message = context.compatibilityMessage;
+    return item;
   });
   const data: T3ReadinessOutputData = {
     mode: "t3",

@@ -42,7 +42,7 @@ server.on("upgrade", (request, socket) => {
   if (
     url.pathname !== "/ws" ||
     url.searchParams.get("wsTicket") !== "ticket" ||
-    url.searchParams.get("orchestrationProtocol") !== "1"
+    url.searchParams.get("orchestrationProtocol") !== "2"
   ) {
     socket.destroy();
     return;

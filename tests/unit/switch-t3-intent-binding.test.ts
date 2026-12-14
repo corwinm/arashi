@@ -36,9 +36,9 @@ afterEach(async () => {
 
 async function save(state: string) {
   if (state === "interrupted") {
-    f.fail("thread.create", "after");
+    f.fail("project.create", "after");
     await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
-    expect((await f.receipt()).preparation.thread).toBe("requesting");
+    expect((await f.receipt()).preparation.project).toBe("requesting");
   } else {
     await dispatchT3Handoff(f.input);
   }
@@ -138,7 +138,9 @@ test.each(retries)(
       expect((await dispatchT3Handoff(f.input)).status).toBe("succeeded");
     }
     expect((await f.receipt()).native).toEqual({ ...saved.native, phase: "accepted" });
-    expect(f.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(1);
+    expect(
+      f.commands.filter((command) => command.type === "orchestration.launchThread"),
+    ).toHaveLength(1);
   },
 );
 
@@ -150,7 +152,9 @@ test("resolved prior branch permits deliberate fresh intent", async () => {
   const out = await invoke();
   expect(out.exitCode).toBe(0);
   expect((await f.receipt()).branch).toBe("other");
-  expect(f.commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(2);
+  expect(
+    f.commands.filter((command) => command.type === "orchestration.launchThread"),
+  ).toHaveLength(2);
 });
 
 test("branch mismatch cannot bypass unresolved sibling recovery with a fresh intent", async () => {
@@ -170,5 +174,5 @@ test("branch mismatch cannot bypass unresolved sibling recovery with a fresh int
     messageId: saved.native.messageId,
   });
   expect(native.preflight).not.toHaveBeenCalled();
-  expect(f.commands.some((command) => command.type === "thread.turn.start")).toBe(false);
+  expect(f.commands.some((command) => command.type === "orchestration.launchThread")).toBe(false);
 });

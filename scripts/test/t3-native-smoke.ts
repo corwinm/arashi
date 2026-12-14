@@ -5,17 +5,13 @@ import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { preflightT3Native, records, withT3Session } from "../../src/lib/t3-native.ts";
+import { preflightT3Native, record, records, withT3Session } from "../../src/lib/t3-native.ts";
 
 const run = promisify(execFile);
 const cli = process.argv[2];
 if (!cli)
   throw new Error("Pass the installed official T3 CLI path; this smoke never installs anything.");
-const environment = await preflightT3Native(
-  process.cwd(),
-  {},
-  { cli, provider: "codex", model: "gpt-6.1-sol", effort: "medium" },
-);
+const environment = await preflightT3Native(process.cwd(), {}, { cli, provider: "codex" });
 const root = await realpath(await mkdtemp(join(tmpdir(), "arashi-native-t3-smoke-")));
 const main = join(root, "main");
 const child = join(main, "repos", "child");
@@ -60,10 +56,8 @@ try {
     cli,
     "--t3-provider",
     "codex",
-    "--t3-model",
-    "gpt-6.1-sol",
-    "--t3-effort",
-    "medium",
+    "--permission",
+    "approval-required",
   ];
   const created = JSON.parse((await run("bun", args, { cwd: main, timeout: 60_000 })).stdout);
   const handoff = created.data.t3Handoff;
@@ -83,18 +77,28 @@ try {
     },
   );
   const observed = await withT3Session(environment, main, {}, async (request) => {
-    const snapshot = await request("/api/orchestration/snapshot");
+    const snapshot = await request("/api/projects");
     const project = records(snapshot.projects).find((value) => value.id === projectId);
     if (project?.workspaceRoot !== handoff.workspacePath)
       throw new Error("Project does not use the exact created parent checkout.");
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
       const detail = await request(`/api/orchestration/threads/${threadId}`);
-      const thread = detail.thread as Record<string, unknown>;
+      const projection = record(detail.projection);
+      const thread = record(projection.thread);
+      if (
+        thread.id !== threadId ||
+        thread.projectId !== projectId ||
+        thread.deletedAt !== null ||
+        thread.runtimeMode !== "approval-required"
+      )
+        throw new Error("Unexpected T3 thread identity or runtime mode.");
       if (thread.worktreePath !== null) throw new Error("T3 created a second worktree.");
-      const reply = records(thread.messages).find(
+      const reply = records(projection.messages).find(
         (message) =>
+          message.threadId === threadId &&
           message.role === "assistant" &&
+          message.streaming === false &&
           typeof message.text === "string" &&
           message.text.includes("ARASHI_NATIVE_T3_SMOKE_OK"),
       );
@@ -126,29 +130,28 @@ try {
     ),
   );
 } finally {
-  // Recover the owned project id even if create returned a partial-success error.
-  if (!projectId) {
+  try {
+    // Verify ownership even when create failed before returning a project ID.
     await withT3Session(environment, main, {}, async (request) => {
-      const snapshot = await request("/api/orchestration/snapshot");
+      const snapshot = await request("/api/projects");
+      if (!Array.isArray(snapshot.projects)) throw new Error("Invalid T3 cleanup snapshot.");
       const owned = records(snapshot.projects).filter(
         (project) =>
           project.workspaceRoot === join(main, ".arashi", "worktrees", branch) &&
           project.deletedAt === null,
       );
-      if (owned.length > 1)
-        throw new Error(`Ambiguous test-owned cleanup; fixture retained at ${root}`);
-      projectId = owned[0]?.id as string | undefined;
-    });
-  }
-  if (projectId) {
-    await withT3Session(environment, main, {}, async (request) => {
-      await request("/api/orchestration/dispatch", {
+      if (owned.length === 0 && !projectId) return;
+      const id = owned[0]?.id;
+      if (owned.length !== 1 || typeof id !== "string" || !id || (projectId && projectId !== id))
+        throw new Error("Cannot verify the test-owned T3 project for cleanup.");
+      await request("/api/projects/mutate", {
         type: "project.delete",
         commandId: `arashi-smoke-cleanup-${randomUUID()}`,
-        projectId,
+        projectId: id,
         force: true,
       });
     });
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
-  await rm(root, { recursive: true, force: true });
 }

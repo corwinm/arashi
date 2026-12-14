@@ -1,11 +1,7 @@
 import { open, realpath } from "node:fs/promises";
-import {
-  T3_SESSION_SCOPES as scopes,
-  t3WireText as text,
-  t3WireTimestamp as timestamp,
-} from "./t3-wire.ts";
+import { grantsT3Access, t3WireText as text, t3WireTimestamp as timestamp } from "./t3-wire.ts";
 import { isAbsolute } from "node:path";
-import { projectUsesWorkspace } from "./t3-handoff.ts";
+import { projectUsesWorkspace, verifyT3Root } from "./t3-handoff.ts";
 import { constants } from "node:fs";
 import {
   discoverT3Environment,
@@ -20,6 +16,9 @@ import {
   record,
   t3Http,
   verifyT3Protocol,
+  T3_PROTOCOL,
+  protocolGuidance,
+  versionGuidance,
   verifyT3Version,
   type T3NativeDependencies,
 } from "./t3-native.ts";
@@ -65,6 +64,7 @@ export const T3_READINESS_REASONS = {
   T3_CHECK_UNKNOWN: "prerequisite_unverified",
   T3_AUTHENTICATION_VERIFIED: "administrative_read_verified",
   T3_CATALOG_VERIFIED: "catalog_read_verified",
+  T3_WORKSPACE_UNVERIFIED: "workspace_unverified",
   T3_PROJECT_VERIFIED: "existing_project_verified",
   T3_EFFECTIVE_SELECTION_VERIFIED: "effective_selection_resolved",
   T3_PROVIDER_STATE_UNKNOWN: "provider_prerequisites_unknown",
@@ -103,7 +103,12 @@ export interface T3ReadinessPreview {
   cleanup: { state: "not_attempted" };
   findings: { code: Code; reason: (typeof reasons)[Code]; severity: "error" }[];
   // Only independently validated public facts, never origin/runtime/transport bodies.
-  facts: { cliVersion?: string; serverVersion?: string; protocol?: 1; environmentId?: string };
+  facts: {
+    cliVersion?: string;
+    serverVersion?: string;
+    protocol?: typeof T3_PROTOCOL;
+    environmentId?: string;
+  };
 }
 export interface T3ReadinessPreviewDependencies extends T3NativeDependencies {
   probePid?: (pid: number) => void;
@@ -132,6 +137,7 @@ const previewContexts = new WeakMap<
     checkout: string | null;
     sources: T3ReadinessContext["sources"];
     settings: T3Settings;
+    compatibilityMessage?: string;
   }
 >();
 const authenticatedProgress = new WeakMap<T3ReadinessPreview, ReadinessStage[]>();
@@ -362,22 +368,19 @@ export async function collectT3AuthenticatedReadFoundation(
         session.authenticated !== true ||
         !validAuthDescriptor(session.auth) ||
         session.sessionMethod !== "bearer-access-token" ||
-        !Array.isArray(session.scopes) ||
-        !session.scopes.every((scope) => typeof scope === "string" && scopes.includes(scope)) ||
-        !session.scopes.includes("orchestration:read") ||
+        !grantsT3Access(session, false) ||
         (Object.hasOwn(session, "expiresAt") && !timestamp(session.expiresAt))
       )
         readFailure("T3_AUTH_FAILED");
       observeRead(preview, "authentication", "verified", "T3_AUTHENTICATION_VERIFIED");
       const config = await readT3Config(identity.origin, token, request, {
-        boundedRead: true,
         readiness: control,
       });
       const descriptor = record(config.environment);
       if (
         descriptor.environmentId !== identity.environmentId ||
         descriptor.serverVersion !== identity.serverVersion ||
-        descriptor.orchestrationProtocolVersion !== 1 ||
+        descriptor.orchestrationProtocolVersion !== T3_PROTOCOL ||
         !validAuthDescriptor(config.auth)
       )
         readFailure("T3_RESPONSE_INVALID");
@@ -392,11 +395,16 @@ export async function collectT3AuthenticatedReadFoundation(
       observeRead(preview, "catalog", "verified", "T3_CATALOG_VERIFIED");
       let project: ProjectDefaults | undefined;
       if (identity.context.checkout) {
+        await runT3Read(control, () =>
+          verifyT3Root(config.scratchWorkspaceRoot, identity.context.checkout!),
+        );
         const shell = await request("/api/orchestration/shell");
         if (
           !Number.isSafeInteger(shell.snapshotSequence) ||
           (shell.snapshotSequence as number) < 0 ||
-          !timestamp(shell.updatedAt) ||
+          !Number.isSafeInteger(shell.schemaVersion) ||
+          (shell.schemaVersion as number) < 1 ||
+          !Array.isArray(shell.archivedThreads) ||
           !Array.isArray(shell.projects) ||
           !Array.isArray(shell.threads)
         )
@@ -847,6 +855,10 @@ async function collectPreview(
       "T3_UNREACHABLE",
     );
     verifyT3Version(publicDescriptor.serverVersion);
+    if (publicDescriptor.orchestrationProtocolVersion !== T3_PROTOCOL)
+      previewContexts.get(result)!.compatibilityMessage = protocolGuidance(
+        publicDescriptor.orchestrationProtocolVersion,
+      );
     verifyT3Protocol(publicDescriptor);
     if (
       expected &&
@@ -854,7 +866,13 @@ async function collectPreview(
         publicDescriptor.environmentId !== expected.environmentId)
     )
       fail("T3_IDENTITY_CHANGED");
-    if (publicDescriptor.serverVersion !== result.facts.cliVersion) fail("T3_VERSION_MISMATCH");
+    if (publicDescriptor.serverVersion !== result.facts.cliVersion) {
+      previewContexts.get(result)!.compatibilityMessage = versionGuidance(
+        result.facts.cliVersion,
+        publicDescriptor.serverVersion,
+      );
+      fail("T3_VERSION_MISMATCH");
+    }
     const environmentId = identifier(publicDescriptor.environmentId);
     const platform = record(publicDescriptor.platform);
     if (
@@ -888,7 +906,7 @@ async function collectPreview(
     result.facts = {
       ...result.facts,
       serverVersion: publicDescriptor.serverVersion,
-      protocol: 1,
+      protocol: T3_PROTOCOL,
       environmentId,
     };
     set(
@@ -923,6 +941,14 @@ async function collectPreview(
         : active === "selection"
           ? "T3_SELECTION_INVALID"
           : "T3_UNREACHABLE";
+    if (
+      code === "T3_VERSION_UNSUPPORTED" &&
+      error instanceof T3HandoffError &&
+      previewContexts.has(result)
+    )
+      previewContexts.get(result)!.compatibilityMessage = versionGuidance(
+        error.details.detectedVersion,
+      );
     set(active, "failed", code);
     result.findings.push({ code, reason: reasons[code], severity: "error" });
   }
@@ -948,6 +974,7 @@ const outputContexts = new WeakMap<
     checkout: string | null;
     sources: T3ReadinessContext["sources"];
     settings: T3Settings;
+    compatibilityMessage?: string;
     observed: T3ReadinessOutcome;
   }
 >();

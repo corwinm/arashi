@@ -80,8 +80,8 @@ async function exercise(
     f.allowWs("Pong");
     const descriptor = {
       environmentId: "environment-1",
-      serverVersion: "0.0.43",
-      orchestrationProtocolVersion: 1,
+      serverVersion: "0.1.15",
+      orchestrationProtocolVersion: 2,
       platform: { os: process.platform, arch: process.arch },
       capabilities: { repositoryIdentity: true, connectionProbe: true },
     };
@@ -159,6 +159,8 @@ async function exercise(
         auth,
       },
       shell: {
+        schemaVersion: 1,
+        archivedThreads: [],
         snapshotSequence: 0,
         projects,
         threads: [

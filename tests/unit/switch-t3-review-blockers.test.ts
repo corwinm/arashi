@@ -46,7 +46,7 @@ afterEach(async () => {
 async function unresolved(stage: "preparing" | "submitting") {
   f.input.switch!.intentId = "old-intent";
   f.input.request.permission = "approval-required";
-  f.fail(stage === "preparing" ? "thread.create" : "thread.turn.start", "before", false);
+  f.fail(stage === "preparing" ? "project.create" : "orchestration.launchThread", "before", false);
   await expect(dispatchT3Handoff(f.input)).rejects.toBeInstanceOf(T3HandoffError);
   const receipt = await f.receipt();
   const bytes = await readFile(await f.path());
@@ -159,10 +159,15 @@ test.each([false, true])("retained lock reports exact lockPath json=%s", async (
   expect(native.preflight).not.toHaveBeenCalled();
 });
 
-test.each(["accepted-cleanup", "preparing", "submitting", "prerequisite"])(
+test.each(["accepted-cleanup", "preparing", "submitting", "prerequisite", "legacy"])(
   "recovery guidance describes %s evidence",
   async (stage) => {
     const result = acceptedHandoff(f.input.workspacePath, "approval-required");
+    if (stage === "legacy") {
+      result.adapterVersion = "1";
+      result.status = result.dispatch.status = "failed";
+      result.native!.phase = "preparing";
+    }
     if (stage === "preparing" || stage === "submitting") {
       result.status = result.dispatch.status = stage === "preparing" ? "failed" : "indeterminate";
       result.native!.phase = stage;
@@ -195,13 +200,15 @@ test.each(["accepted-cleanup", "preparing", "submitting", "prerequisite"])(
       retry: { guidance: string };
     };
     expect(handoff.retry.guidance).toMatch(
-      stage === "accepted-cleanup"
-        ? /accepted/i
-        : stage === "preparing"
-          ? /preparation/i
-          : stage === "submitting"
-            ? /read-only/
-            : /no task was submitted/,
+      stage === "legacy"
+        ? /legacy.*manually/i
+        : stage === "accepted-cleanup"
+          ? /accepted/i
+          : stage === "preparing"
+            ? /preparation/i
+            : stage === "submitting"
+              ? /read-only/
+              : /no task was submitted/,
     );
     if (stage === "accepted-cleanup") expect(handoff.dispatch.status).toBe("succeeded");
     expect(JSON.stringify(details)).not.toContain("DETAIL-CANARY");
@@ -256,4 +263,22 @@ test("disabled T3 cd returns the ordinary execution object", async () => {
     selected: { worktreePath: f.input.workspacePath },
   });
   expect(native.preflight).not.toHaveBeenCalled();
+});
+
+test("unavailable accepted thread preserves dispatch and does not suggest navigating to it", async () => {
+  const result = acceptedHandoff(f.input.workspacePath);
+  const out = await invokeSwitch(
+    "executor",
+    f.input.workspacePath,
+    { path: true, t3: "Task", json: true },
+    {
+      dispatchT3Handoff: vi
+        .fn()
+        .mockRejectedValue(new T3HandoffError("T3_THREAD_UNAVAILABLE", "Unavailable.", {}, result)),
+    },
+  );
+  const handoff = jsonDetails(out).t3Handoff as ReturnType<typeof acceptedHandoff>;
+  expect(handoff.dispatch.status).toBe("succeeded");
+  expect(handoff.retry.guidance).toContain("could not be verified");
+  expect(handoff.retry.guidance).not.toContain("Manually select");
 });
