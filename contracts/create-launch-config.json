@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "canonicalField": "defaults.create.launch",
-  "modes": ["none", "auto", "sesh", "herdr"],
+  "modes": ["none", "auto", "sesh", "herdr", "rex"],
   "absentMode": "none",
   "switch": {
     "field": "defaults.create.switch",
@@ -29,6 +29,6 @@
     "opposite-explicit-launchers",
     "invalid-values"
   ],
-  "jsonRestrictedModes": ["auto", "sesh", "herdr"],
+  "jsonRestrictedModes": ["auto", "sesh", "herdr", "rex"],
   "failurePreservesCreatedWorktrees": true
 }

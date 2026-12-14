@@ -272,7 +272,7 @@ export type SwitchConfiguredModeEffect =
   | "preserve-named-launcher";
 export interface SwitchOptionSemanticPolicy {
   configuredModeEffects?: Record<
-    "auto" | "cd" | "launch" | "sesh" | "herdr",
+    "auto" | "cd" | "launch" | "sesh" | "herdr" | "rex",
     SwitchConfiguredModeEffect
   >;
   explicitLauncher: { authoritative: true; compatible: true; noFallback: "preserved" };
@@ -446,6 +446,7 @@ const explicitSwitchLaunchers = [
   "--cursor",
   "--herdr",
   "--kiro",
+  "--rex",
   "--sesh",
   "--tmux",
   "--vscode",
@@ -458,6 +459,7 @@ const launchModeEffects: SwitchOptionSemanticPolicy["configuredModeEffects"] = {
   auto: "launch",
   cd: "launch",
   herdr: "preserve-named-launcher",
+  rex: "preserve-named-launcher",
   launch: "launch",
   sesh: "preserve-named-launcher",
 };
@@ -465,6 +467,7 @@ const ignoreConfiguredLauncherModeEffects: SwitchOptionSemanticPolicy["configure
   auto: "preserve-configured-or-contextual-behavior",
   cd: "preserve-configured-or-contextual-behavior",
   herdr: "automatic-launch",
+  rex: "automatic-launch",
   launch: "preserve-configured-or-contextual-behavior",
   sesh: "automatic-launch",
 };
@@ -567,8 +570,14 @@ export const optionAuditPolicies: OptionAuditPolicies = {
     ...selectorPolicies("unsupported"),
     "--base": { ownership: "command", persisted: false, repositoryBase: repositoryBasePolicy },
     "--repo-base": { ownership: "command", persisted: false, repositoryBase: repositoryBasePolicy },
+    "--rex": {
+      conflicts: ["--herdr", "--sesh", "--t3", "--tmux"],
+      implies: ["launch", "switch"],
+      ownership: "command",
+      persisted: false,
+    },
     "--t3": {
-      conflicts: ["--herdr", "--launch", "--sesh", "--switch", "--tab", "--tmux"],
+      conflicts: ["--herdr", "--launch", "--rex", "--sesh", "--switch", "--tab", "--tmux"],
       ownership: "command",
       persisted: false,
     },
@@ -630,6 +639,7 @@ export const optionAuditPolicies: OptionAuditPolicies = {
         "--no-cd",
         "--tab",
         "--tmux",
+        "--rex",
         "--sesh",
         "--herdr",
         "--vscode",
@@ -654,6 +664,7 @@ export const optionAuditPolicies: OptionAuditPolicies = {
         "--kiro",
         "--launch",
         "--no-cd",
+        "--rex",
         "--sesh",
         "--tab",
         "--tmux",
@@ -702,6 +713,7 @@ export const optionAuditPolicies: OptionAuditPolicies = {
         configuredModeEffects: ignoreConfiguredLauncherModeEffects,
       },
     },
+    "--rex": launchClassPolicy(explicitLauncherConflicts("--rex")),
     "--sesh": launchClassPolicy(explicitLauncherConflicts("--sesh")),
     "--tab": launchClassPolicy(["--cd"]),
     "--tmux": launchClassPolicy(explicitLauncherConflicts("--tmux")),
@@ -1060,6 +1072,7 @@ export const commandSemantics: CommandSemantics = {
           "--launch",
           "--no-launch",
           "--no-switch",
+          "--rex",
           "--sesh",
           "--switch",
           "--tmux",
@@ -1080,6 +1093,7 @@ export const commandSemantics: CommandSemantics = {
             "macos-ghostty-1.3+",
             "macos-iterm2",
             "managed-kitty",
+            "rex",
             "sesh",
             "tmux",
             "wezterm-with-pane",
@@ -1100,7 +1114,7 @@ export const commandSemantics: CommandSemantics = {
       },
       "--tmux": {
         compatibleOptions: ["--no-launch", "--no-switch"],
-        conflicts: ["--herdr", "--sesh"],
+        conflicts: ["--herdr", "--rex", "--sesh"],
         environment: { name: "TMUX", nonEmptyAfterTrim: true },
         implies: ["launch", "switch"],
         json: {
@@ -1244,6 +1258,7 @@ export const commandSemantics: CommandSemantics = {
           "--launch",
           "--no-cd",
           "--no-default-launch",
+          "--rex",
           "--sesh",
           "--tmux",
           "--vscode",
@@ -1263,6 +1278,7 @@ export const commandSemantics: CommandSemantics = {
             "macos-ghostty-1.3+",
             "macos-iterm2",
             "managed-kitty",
+            "rex",
             "sesh",
             "tmux",
             "wezterm-with-pane",
@@ -1288,7 +1304,7 @@ export const commandSemantics: CommandSemantics = {
           "--no-cd",
           "--no-default-launch",
         ],
-        conflicts: ["--cd", "--cursor", "--herdr", "--kiro", "--sesh", "--vscode"],
+        conflicts: ["--cd", "--cursor", "--herdr", "--kiro", "--rex", "--sesh", "--vscode"],
         environment: { name: "TMUX", nonEmptyAfterTrim: true },
         implies: ["launch"],
         json: {
@@ -1805,8 +1821,8 @@ export function validateOptionSemanticPolicy(
       value.switch.configuredModeEffects !== undefined &&
       validateExactObject(
         value.switch.configuredModeEffects,
-        ["auto", "cd", "herdr", "launch", "sesh"],
-        ["auto", "cd", "herdr", "launch", "sesh"],
+        ["auto", "cd", "herdr", "launch", "rex", "sesh"],
+        ["auto", "cd", "herdr", "launch", "rex", "sesh"],
         `${label}.switch.configuredModeEffects`,
         errors,
       )
@@ -1817,7 +1833,7 @@ export function validateOptionSemanticPolicy(
         "preserve-configured-or-contextual-behavior",
         "preserve-named-launcher",
       ]);
-      for (const mode of ["auto", "cd", "herdr", "launch", "sesh"] as const) {
+      for (const mode of ["auto", "cd", "herdr", "launch", "rex", "sesh"] as const) {
         if (!effects.has(value.switch.configuredModeEffects[mode] as SwitchConfiguredModeEffect))
           errors.push(`${label}.switch.configuredModeEffects.${mode} has an unsupported effect`);
       }

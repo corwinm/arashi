@@ -4,6 +4,7 @@ import { basename, join } from "path";
 import { afterEach, describe, expect, test } from "vitest";
 import { executeCreate } from "../../src/commands/create.ts";
 import { SwitchCommandError, SwitchCommandErrorCode } from "../../src/types/switch.ts";
+import { rexFixture, rexEnv, destination } from "../helpers/rex.ts";
 import { spawn } from "../helpers/node-runtime.ts";
 
 const roots: string[] = [];
@@ -67,7 +68,9 @@ async function runCli(
   return { exitCode, stderr, stdout };
 }
 
-async function createConfiguredRepository(launch: "auto" | "sesh" | "herdr"): Promise<string> {
+async function createConfiguredRepository(
+  launch: "auto" | "sesh" | "herdr" | "rex",
+): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "arashi create $safe's "));
   roots.push(root);
   await run(root, ["git", "init", "-b", "main"]);
@@ -115,6 +118,50 @@ afterEach(async () => {
 });
 
 describe("configured create launch in a real workspace", () => {
+  test("rejects missing Rex client.perform before creating a branch", async () => {
+    const root = await createConfiguredRepository("rex");
+    process.chdir(root);
+    const { calls, runProcess } = rexFixture({
+      "describe client.perform": new Error("unknown method"),
+    });
+    await expect(
+      executeCreate("unsupported-rex", {}, { env: rexEnv, platform: "darwin", runProcess }),
+    ).rejects.toThrow("client.perform");
+    expect((await runCapture(root, ["git", "branch", "--list", "unsupported-rex"])).stdout).toBe(
+      "",
+    );
+    expect(calls.some((cmd) => cmd.includes("call") && cmd.includes("session.create"))).toBe(false);
+  });
+  test.each([true, false])(
+    "preserves the real worktree when Rex selection fails (configured %s)",
+    async (configured) => {
+      const root = configured
+        ? await createConfiguredRepository("rex")
+        : await createStandaloneRepository();
+      process.chdir(root);
+      const { calls, runProcess } = rexFixture({
+        "client.perform": new Error("Remote Control denied"),
+      });
+      const result = executeCreate("rex-test", configured ? {} : { rex: true }, {
+        env: rexEnv,
+        platform: "darwin",
+        runProcess,
+      });
+      await expect(result).rejects.toThrow(destination);
+      await expect(result).rejects.toThrow("Remote Control denied");
+      const launches = calls.filter(
+        (cmd) => cmd.includes("call") && cmd.includes("session.create"),
+      );
+      expect(launches).toHaveLength(1);
+      const worktree = JSON.parse(launches[0]!.at(-1)!).initial_windows[0].layout.block.options.cwd;
+      const base = configured ? ".arashi/worktrees" : ".worktrees";
+      expect(await realpath(worktree)).toBe(await realpath(join(root, base, "rex-test")));
+      expect(
+        calls.filter((cmd) => cmd.includes("call") && cmd.includes("client.perform")),
+      ).toHaveLength(1);
+    },
+  );
+
   test.each([true, false])(
     "propagates a successful tab through the real %s create executor without persisting disposition",
     async (configured) => {
