@@ -1,5 +1,5 @@
 import { rm, writeFile, readFile } from "node:fs/promises";
-import { afterEach, test, expect } from "vitest";
+import { afterEach, test, expect, vi } from "vitest";
 import { switchFixture } from "../helpers/switch-t3-intent.ts";
 import { dispatchT3Handoff, t3ReceiptPath } from "../../src/lib/t3-handoff.ts";
 import { inspectHandoffs } from "../../src/lib/t3-inspection.ts";
@@ -38,6 +38,12 @@ test("reconcile lost reply without sending or changing receipt", async () => {
   expect((await inspect()).receipts[0]?.evidence).toBe("message-confirmed");
   f.messages.length = 0;
   expect((await inspect()).receipts[0]?.evidence).toBe("unverified");
+  const run = f.dependencies.runProcess!;
+  f.dependencies.runProcess = async (command, options) =>
+    command.includes("list")
+      ? { exitCode: 0, stdout: "invalid", stderr: "" }
+      : run(command, options);
+  await expect(inspect()).rejects.toMatchObject({ code: "T3_AUTH_CLEANUP_FAILED" });
   expect(await f.receipt()).toEqual(before);
   expect(f.commands).toHaveLength(count);
 });
@@ -197,4 +203,45 @@ test("inspection reports replaced switch checkout while admission still rejects 
   saved.selectedGitIdentity = {};
   await f.write(saved);
   await expect(inspectHandoffs(path)).rejects.toMatchObject({ code: "T3_RECEIPT_INVALID" });
+});
+
+test("fresh standalone handoff rejects a same-branch replacement after unlock", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const standalone = await import("../../src/lib/standalone.ts");
+  const { resolveWorkspaceContext } = await import("../../src/lib/workspace-context.ts");
+  const { executeCreate } = await import("../../src/commands/create.ts");
+  const f = await switchFixture(roots);
+  const root = f.input.workspacePath;
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(root + "/.worktrees");
+  await writeFile(root + "/.gitignore", ".worktrees/\n");
+  const context = await resolveWorkspaceContext(root);
+  if (context.mode !== "standalone") throw Error("standalone expected");
+  const create = standalone.createStandaloneWorktree;
+  const dispatch = vi.fn();
+  const spy = vi
+    .spyOn(standalone, "createStandaloneWorktree")
+    .mockImplementationOnce(async (...args) => {
+      const result = await create(...args);
+      const path = result.worktreePath;
+      execFileSync("git", ["worktree", "move", path, path + "-original"], { cwd: root });
+      execFileSync("git", ["worktree", "add", "--force", path, "example"], { cwd: root });
+      return result;
+    });
+  try {
+    await expect(
+      executeCreate(
+        "example",
+        { t3: "test", noHooks: true },
+        {
+          resolveWorkspaceContext: async () => context,
+          preflightT3Native: async () => f.input.environment,
+          dispatchT3Handoff: dispatch,
+        },
+      ),
+    ).rejects.toMatchObject({ code: "T3_WORKSPACE_CHANGED" });
+    expect(dispatch).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
 });

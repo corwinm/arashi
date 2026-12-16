@@ -21,33 +21,39 @@ export async function inspectHandoffs(
   );
   const evidence = new Map<string, string>();
   if (environment && entries.length) {
-    await withVerifiedT3Session(environment, workspace, dependencies, async (request, token) => {
-      const { projects } = await readT3HandoffState(environment, dependencies, request, token);
-      for (const { receipt } of entries) {
-        const ids = receipt.native;
-        if (
-          !ids ||
-          receipt.adapterVersion !== "2" ||
-          ids.environmentId !== environment.environmentId
-        )
-          continue;
-        const project = projects.find(
-          (item) => item.id === ids.projectId && item.deletedAt === null,
-        );
-        if (!project || !(await projectUsesWorkspace(project.workspaceRoot, workspace))) continue;
-        const key = receipt.receiptPath!;
-        if (ids.phase === "preparing") {
-          evidence.set(key, "project-confirmed");
-          continue;
+    await withVerifiedT3Session(
+      environment,
+      workspace,
+      dependencies,
+      async (request, token) => {
+        const { projects } = await readT3HandoffState(environment, dependencies, request, token);
+        for (const { receipt } of entries) {
+          const ids = receipt.native;
+          if (
+            !ids ||
+            receipt.adapterVersion !== "2" ||
+            ids.environmentId !== environment.environmentId
+          )
+            continue;
+          const project = projects.find(
+            (item) => item.id === ids.projectId && item.deletedAt === null,
+          );
+          if (!project || !(await projectUsesWorkspace(project.workspaceRoot, workspace))) continue;
+          const key = receipt.receiptPath!;
+          if (ids.phase === "preparing") {
+            evidence.set(key, "project-confirmed");
+            continue;
+          }
+          try {
+            verifyProjection(await request("/api/orchestration/threads/" + ids.threadId), receipt);
+            evidence.set(key, "message-confirmed");
+          } catch {
+            /* Missing or partial history cannot disprove acceptance. */
+          }
         }
-        try {
-          verifyProjection(await request("/api/orchestration/threads/" + ids.threadId), receipt);
-          evidence.set(key, "message-confirmed");
-        } catch {
-          /* Missing or partial history cannot disprove acceptance. */
-        }
-      }
-    });
+      },
+      "reconciliation",
+    );
   }
   const receipts = [];
   for (const { intent, receipt, checkoutMatches } of entries) {

@@ -86,6 +86,8 @@ Run `aw --help`, `aw <command> --help`, or use the [complete command reference](
 
 ## T3 readiness
 
+Before downgrading Arashi, reconcile unfinished standalone create handoffs or keep a CLI that supports standalone T3 create available for recovery. Older versions can block switch on an unfinished receipt while rejecting the original create command. Preserve the receipt. Reconciliation exits with an error if Arashi cannot verify removal of its temporary session.
+
 Native handoff requires matching stable T3 CLI and server versions 0.1.15 or later with orchestration protocol 2. Upgrade both together. Reconcile older receipts manually before starting another task.
 
 Use `aw doctor --t3 --path /path/to/checkout` to preview T3 prerequisites without creating a task. A passing preview is not authenticated readiness. `--t3-authenticated` explicitly consents to administrative authentication and a temporary read session; cleanup failure or unverified cleanup exits `1`.

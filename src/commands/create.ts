@@ -1628,12 +1628,18 @@ export async function executeCreate(
             true,
           );
     const environment = await prepareEnvironment(workspaceContext.config.defaults?.t3);
+    let preparedIdentity: Awaited<ReturnType<typeof switchGitIdentity>> | undefined;
     const standaloneResult = await createStandaloneWorktree(
       workspaceContext,
       branchName,
       options.dryRun === true,
       {
         createBasePlan: standaloneBasePlan,
+        onCheckoutPrepared: t3Request
+          ? async (path) => {
+              preparedIdentity = await switchGitIdentity(path);
+            }
+          : undefined,
         reuseDestination: t3Request
           ? (path) => {
               if (!destinationEntryExists(path)) return false;
@@ -1654,7 +1660,12 @@ export async function executeCreate(
     let t3Handoff: T3HandoffResult | undefined;
     if (t3Request && environment) {
       const workspacePath = standaloneResult.worktreePath;
-      const selected = options.dryRun ? undefined : await switchGitIdentity(workspacePath);
+      const selected =
+        standaloneResult.reusedCheckout && !options.dryRun
+          ? await switchGitIdentity(workspacePath)
+          : preparedIdentity;
+      if (!options.dryRun && !selected)
+        throw new T3HandoffError("T3_WORKSPACE_CHANGED", "Could not verify the prepared checkout.");
       if (selected) {
         const owner = await switchGitIdentity(workspaceContext.mainRoot);
         if (selected.commonDirectory !== owner.commonDirectory)

@@ -323,6 +323,7 @@ export async function createStandaloneWorktree(
   dryRun = false,
   options: {
     createBasePlan?: CreateBaseResolutionPlan;
+    onCheckoutPrepared?: (path: string) => Promise<void>;
     reuseDestination?: (path: string) => boolean;
     hookInputMode?: HookInputMode;
     quiet?: boolean;
@@ -430,6 +431,7 @@ export async function createStandaloneWorktree(
         ? [destination, branch]
         : ["-b", branch, destination, ...(start ? [start] : [])];
       await exec(["worktree", "add", "--lock", "--reason", reason, ...target], context.mainRoot);
+      await options.onCheckoutPrepared?.(destination);
       await exec(["worktree", "unlock", destination], context.mainRoot);
       unlocked = true;
       hookOutcomes.push(
