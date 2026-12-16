@@ -472,6 +472,24 @@ describe("standalone lifecycle", () => {
     );
   });
 
+  test("failed Git post-checkout cleans its partial add and preserves existing worktrees", async () => {
+    const root = await repository();
+    await arashi(root, ["init", "--zero-config"]);
+    const dest = join(root, ".worktrees", "partial");
+    const hooks = join(root, ".git", "hooks");
+    await mkdir(hooks, { recursive: true });
+    await run(root, ["git", "config", "core.hooksPath", hooks]);
+    const hook = join(hooks, "post-checkout");
+    await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    expect((await arashi(root, ["create", "partial"])).exitCode).not.toBe(0);
+    await expect(access(dest)).rejects.toThrow();
+    expect((await run(root, ["git", "branch", "--list", "partial"])).stdout).toBe("");
+    await rm(hook);
+    expect((await arashi(root, ["create", "partial"])).exitCode).toBe(0);
+    await writeFile(join(dest, "owned"), "keep");
+    expect((await arashi(root, ["create", "partial"])).exitCode).not.toBe(0);
+    expect(await readFile(join(dest, "owned"), "utf8")).toBe("keep");
+  });
   test("post-create rollback removes only invocation-owned slash parents", async () => {
     const root = await repository();
     await arashi(root, ["init", "--zero-config"]);

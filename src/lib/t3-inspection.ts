@@ -1,10 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { readHandoffNamespace, revalidateSwitchGitIdentity } from "./switch-t3-handoff.ts";
-import {
-  standaloneCheckoutKey,
-  projectUsesWorkspace,
-  type T3HandoffDependencies,
-} from "./t3-handoff.ts";
+import { projectUsesWorkspace, type T3HandoffDependencies } from "./t3-handoff.ts";
 import { verifyProjection } from "./t3-launch.ts";
 import {
   identifier,
@@ -54,7 +50,7 @@ export async function inspectHandoffs(
     });
   }
   const receipts = [];
-  for (const { intent, receipt } of entries) {
+  for (const { intent, receipt, checkoutMatches } of entries) {
     const ids = receipt.native;
     const phase = receipt.adapterVersion === "2" && ids ? ids.phase : "legacy";
     const proof = environment
@@ -64,8 +60,6 @@ export async function inspectHandoffs(
       () => true,
       () => false,
     );
-    const checkoutMatches =
-      !receipt.standaloneKey || receipt.standaloneKey === standaloneCheckoutKey(identity);
     const action = locked
       ? "preserve-lock"
       : phase === "accepted" || proof === "message-confirmed"

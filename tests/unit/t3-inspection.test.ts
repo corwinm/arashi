@@ -129,7 +129,6 @@ test("legacy create state never permits retry or leaks bridge output", async () 
 });
 test("preparing permits only the original intent, changed checkout blocks retry", async () => {
   const f = await switchFixture(roots);
-  delete f.input.switch;
   f.fail("project.create");
   await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
   const path = f.input.workspacePath;
@@ -167,4 +166,35 @@ test("a replacement standalone checkout cannot inherit a preparing receipt", asy
   expect((await inspectHandoffs(path)).receipts[0]?.action).toBe("manual-reconciliation");
   expect(await readFile(file)).toEqual(before);
   expect(f.commands).toHaveLength(count);
+});
+
+test("configured create without saved identity remains unverified", async () => {
+  const f = await switchFixture(roots);
+  delete f.input.switch;
+  f.fail("project.create");
+  await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
+  expect((await inspectHandoffs(f.input.workspacePath)).receipts[0]).toMatchObject({
+    checkoutMatches: null,
+    action: "manual-reconciliation",
+  });
+});
+test("inspection reports replaced switch checkout while admission still rejects it", async () => {
+  const f = await switchFixture(roots);
+  f.fail("project.create");
+  await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
+  const saved = await f.receipt();
+  saved.selectedGitIdentity.inode = "1234567890123";
+  await f.write(saved);
+  const path = f.input.workspacePath;
+  const report = await inspectHandoffs(path);
+  expect(report.receipts[0]).toMatchObject({
+    checkoutMatches: false,
+    branchMatches: true,
+    action: "manual-reconciliation",
+    threadId: saved.native.threadId,
+  });
+  await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({ code: "T3_RECEIPT_INVALID" });
+  saved.selectedGitIdentity = {};
+  await f.write(saved);
+  await expect(inspectHandoffs(path)).rejects.toMatchObject({ code: "T3_RECEIPT_INVALID" });
 });

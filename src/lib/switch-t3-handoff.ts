@@ -1,6 +1,6 @@
 import { launchT3Task } from "./t3-launch.ts";
 import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, isAbsolute } from "node:path";
 import { exec } from "./git.ts";
 import { assertWindowsOwnerOnlyAcl } from "./delete-transaction.ts";
 import { T3HandoffError } from "./t3-error.ts";
@@ -9,6 +9,7 @@ import {
   persistReceipt,
   readReceipt,
   secureReceiptDirectory,
+  standaloneCheckoutKey,
   t3ReceiptPath,
 } from "./t3-handoff.ts";
 import type {
@@ -282,11 +283,20 @@ const strings = (entries: unknown, keys: string[], allowed?: string[]) => {
   );
 };
 
+function validSavedIdentity(value: unknown) {
+  const saved = record(value);
+  return (
+    [saved.commonDirectory, saved.gitDirectory].every(
+      (path) => typeof path === "string" && isAbsolute(path) && !path.includes("\0"),
+    ) && [saved.device, saved.inode].every((n) => typeof n === "string" && /^-?\d+$/u.test(n))
+  );
+}
 async function switchReceipts(
   workspace: string,
   createPath: string,
   identity: SwitchGitIdentity,
   dependencies: T3HandoffDependencies,
+  mode: "admission" | "inspection" = "admission",
 ): Promise<SwitchReceipt[]> {
   const directory = createPath.slice(0, -5) + ".switch";
   if (!(await plain(directory, true, true, dependencies))) {
@@ -323,7 +333,8 @@ async function switchReceipts(
       name !== key(value!.intentId) + ".json" ||
       value!.receiptPath !== path ||
       value!.workspacePath !== workspace ||
-      !sameIdentity(record(value!.selectedGitIdentity) as unknown as SwitchGitIdentity, identity) ||
+      !validSavedIdentity(value!.selectedGitIdentity) ||
+      (mode === "admission" && !sameIdentity(value!.selectedGitIdentity, identity)) ||
       !["1", "2"].includes(value!.adapterVersion!) ||
       !nativeFields(native) ||
       typeof preparation.project !== "string" ||
@@ -810,15 +821,29 @@ export async function readHandoffNamespace(workspace: string, dependencies: T3Ha
   const create = await readReceipt(path);
   if (create && create.workspacePath !== workspace)
     failure("T3_RECEIPT_INVALID", "Mismatched create checkout.");
-  const switches = await switchReceipts(workspace, path, identity, dependencies);
+  const switches = await switchReceipts(workspace, path, identity, dependencies, "inspection");
   const lockPath = path + ".lock";
   return {
     identity,
     lockPath,
     locked: Boolean(await metadata(lockPath)),
     entries: [
-      ...(create ? [{ intent: null, receipt: create }] : []),
-      ...switches.map((receipt) => ({ intent: receipt.intentId, receipt })),
+      ...(create
+        ? [
+            {
+              intent: null,
+              receipt: create,
+              checkoutMatches: create.standaloneKey
+                ? create.standaloneKey === standaloneCheckoutKey(identity)
+                : null,
+            },
+          ]
+        : []),
+      ...switches.map((receipt) => ({
+        intent: receipt.intentId,
+        receipt,
+        checkoutMatches: sameIdentity(receipt.selectedGitIdentity, identity),
+      })),
     ],
   };
 }
