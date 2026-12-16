@@ -1,3 +1,6 @@
+import { inspectHandoffs } from "../lib/t3-inspection.ts";
+import { preflightT3Native } from "../lib/t3-native.ts";
+import { validateT3Settings } from "../lib/t3-settings.ts";
 import {
   createJsonErrorEnvelope,
   createJsonSuccessEnvelope,
@@ -31,6 +34,8 @@ type DoctorSeverity = DoctorFinding["severity"];
 export interface DoctorOptions {
   json?: boolean;
   t3?: boolean;
+  t3Handoffs?: boolean;
+  t3Reconcile?: boolean;
   t3Authenticated?: boolean;
   path?: string;
   t3Cli?: string;
@@ -50,7 +55,20 @@ const t3OnlyOptions = [
   "t3Effort",
 ] as const;
 const invalidT3Options = (options: DoctorOptions): boolean =>
-  options.t3 !== true && t3OnlyOptions.some((key) => options[key] !== undefined);
+  options.t3Handoffs
+    ? Boolean(
+        !options.path ||
+        options.t3 ||
+        options.t3Authenticated ||
+        options.t3Provider !== undefined ||
+        options.t3Model !== undefined ||
+        options.t3Effort !== undefined ||
+        (!options.t3Reconcile && (options.t3Cli !== undefined || options.t3BaseDir !== undefined)),
+      )
+    : Boolean(
+        options.t3Reconcile ||
+        (options.t3 !== true && t3OnlyOptions.some((key) => options[key] !== undefined)),
+      );
 const t3ModeRequired = "T3-only options require --t3.";
 
 const severityLabel = (severity: DoctorSeverity): string => {
@@ -125,7 +143,9 @@ export const executeDoctor = async (
     const message =
       unexpectedArguments.length > ZERO
         ? "Doctor does not accept positional arguments."
-        : t3ModeRequired;
+        : options.t3Handoffs || options.t3Reconcile
+          ? "Use --t3-handoffs --path ROOT separately from readiness. Only --t3-reconcile accepts CLI/profile overrides."
+          : t3ModeRequired;
     if (options.json) {
       writeJsonEnvelope(
         createJsonErrorEnvelope("doctor", {
@@ -137,6 +157,45 @@ export const executeDoctor = async (
       console.error(message);
     }
     return ERROR_EXIT_CODE;
+  }
+  if (options.t3Handoffs && options.path) {
+    try {
+      const environment = options.t3Reconcile
+        ? await preflightT3Native(
+            process.cwd(),
+            {},
+            validateT3Settings(
+              {
+                ...(options.t3Cli === undefined ? {} : { cli: options.t3Cli }),
+                ...(options.t3BaseDir === undefined ? {} : { baseDir: options.t3BaseDir }),
+              },
+              "T3 options",
+            ),
+            true,
+          )
+        : undefined;
+      const report = await inspectHandoffs(options.path, environment);
+      if (options.json) writeJsonEnvelope(createJsonSuccessEnvelope("doctor", report));
+      else {
+        console.log("Checkout", JSON.stringify(report.workspace));
+        console.log(
+          report.locked ? "Locked. Preserve the lock and verify its owner." : "No lock observed.",
+          JSON.stringify(report.lockPath),
+        );
+        if (!report.receipts.length) console.log("No saved handoffs.");
+        for (const receipt of report.receipts) console.log(JSON.stringify(receipt, null, 2));
+      }
+      return ZERO;
+    } catch {
+      const message =
+        "Cannot verify checkout, receipt storage or T3 session. Preserve all state and check the original profile and session cleanup before retrying.";
+      if (options.json)
+        writeJsonEnvelope(
+          createJsonErrorEnvelope("doctor", { code: "T3_INSPECTION_FAILED", message }),
+        );
+      else console.error(message);
+      return ERROR_EXIT_CODE;
+    }
   }
   if (options.t3 === true) {
     // The collector owns read-only context discovery and screens context failures.
@@ -315,6 +374,8 @@ export const createCommand = (): Command =>
   new Command("doctor")
     .description("Run non-mutating Arashi workspace diagnostics")
     .option("-j, --json", "Output a structured JSON envelope")
+    .option("--t3-handoffs", "Inspect saved create and switch handoffs for --path without dispatch")
+    .option("--t3-reconcile", "Allow administrative T3 reads to verify --t3-handoffs evidence")
     .option("--t3", "Check T3 prerequisites only (preview by default)")
     .option(
       "--t3-authenticated",

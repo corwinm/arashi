@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { access, realpath, rmdir } from "fs/promises";
 import { dirname, join, relative, resolve } from "path";
 import { standaloneIgnoreLayout } from "./worktree-location.ts";
@@ -322,6 +323,8 @@ export async function createStandaloneWorktree(
   dryRun = false,
   options: {
     createBasePlan?: CreateBaseResolutionPlan;
+    onCheckoutPrepared?: (path: string) => Promise<void>;
+    reuseDestination?: (path: string) => boolean;
     hookInputMode?: HookInputMode;
     quiet?: boolean;
     skipHooks?: boolean;
@@ -389,7 +392,8 @@ export async function createStandaloneWorktree(
   }
   const ownedParents = await missingDestinationParents(worktreesBase, destination);
   const hookOutcomes: LifecycleHookOutcome[] = [];
-  if (!dryRun) {
+  const reusedCheckout = options.reuseDestination?.(destination) ?? false;
+  if (!dryRun && !reusedCheckout) {
     if (options.skipHooks !== true) {
       await preflightStandaloneGlobalHooks(
         context,
@@ -417,17 +421,19 @@ export async function createStandaloneWorktree(
       }
       throw error;
     }
+    // Git can register a worktree before a failing post-checkout hook returns.
+    // The lock reason identifies this add even when the command rejects.
+    const reason = "arashi-create-" + randomUUID();
+    let unlocked = false;
     try {
-      await exec(
-        localBranchExists
-          ? ["worktree", "add", destination, branch]
-          : baseResolution
-            ? ["worktree", "add", "-b", branch, destination, baseResolution.resolvedOid]
-            : branchSource
-              ? ["worktree", "add", "-b", branch, destination, branchSource]
-              : ["worktree", "add", "-b", branch, destination],
-        context.mainRoot,
-      );
+      const start = baseResolution?.resolvedOid ?? branchSource;
+      const target = localBranchExists
+        ? [destination, branch]
+        : ["-b", branch, destination, ...(start ? [start] : [])];
+      await exec(["worktree", "add", "--lock", "--reason", reason, ...target], context.mainRoot);
+      await options.onCheckoutPrepared?.(destination);
+      await exec(["worktree", "unlock", destination], context.mainRoot);
+      unlocked = true;
       hookOutcomes.push(
         ...(await runStandaloneGlobalHooks(
           context,
@@ -442,16 +448,28 @@ export async function createStandaloneWorktree(
       );
     } catch (error) {
       try {
-        await exec(["worktree", "remove", "--force", destination], context.mainRoot);
-      } catch {
-        // The worktree may not have been created.
-      }
-      if (!localBranchExists) {
-        try {
-          await exec(["branch", "-D", branch], context.mainRoot);
-        } catch {
-          // The branch may not have been created.
+        if (!unlocked) {
+          const physical = await realpath(destination);
+          const list = await exec(["worktree", "list", "--porcelain", "-z"], context.mainRoot);
+          const owned = list.stdout.split("\0\0").some((entry) => {
+            const fields = entry.split("\0");
+            return (
+              fields[0] === "worktree " + physical &&
+              fields.includes("locked " + reason) &&
+              fields.includes("branch refs/heads/" + branch)
+            );
+          });
+          if (owned) {
+            await exec(["worktree", "unlock", destination], context.mainRoot);
+            unlocked = true;
+          }
         }
+        if (unlocked) {
+          await exec(["worktree", "remove", "--force", destination], context.mainRoot);
+          if (!localBranchExists) await exec(["branch", "-D", branch], context.mainRoot);
+        }
+      } catch {
+        // Preserve uncertain ownership and the original creation error.
       }
       for (const parent of ownedParents.toReversed()) {
         try {
@@ -467,6 +485,7 @@ export async function createStandaloneWorktree(
     }
   }
   return {
+    ...(reusedCheckout ? { reusedCheckout } : {}),
     branchName: branch,
     branchSource,
     targetAction: localBranchExists ? ("reused" as const) : ("created" as const),

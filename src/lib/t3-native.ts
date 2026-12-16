@@ -1095,6 +1095,7 @@ export async function withVerifiedT3Session<T>(
   cwd: string,
   dependencies: T3NativeDependencies,
   use: (request: ReturnType<typeof t3Http>, token: string) => Promise<T>,
+  purpose: "dispatch" | "reconciliation" = "dispatch",
 ): Promise<T> {
   const descriptor = await t3Http(
     environment.origin,
@@ -1111,6 +1112,18 @@ export async function withVerifiedT3Session<T>(
   const cliVersion = await readT3CliVersion(environment.cli, cwd, dependencies);
   if (cliVersion !== descriptor.serverVersion)
     fail("T3_VERSION_MISMATCH", versionGuidance(cliVersion, descriptor.serverVersion));
+  if (purpose === "reconciliation") {
+    const result = await withOwnedT3Session(environment, cwd, dependencies, use);
+    if (result.cleanup.status !== "verified")
+      throw new T3HandoffError(
+        "T3_AUTH_CLEANUP_FAILED",
+        "Could not verify removal of the temporary T3 reconciliation session.",
+        { sessionCleanupFailed: true },
+      );
+    if (result.use.status !== "succeeded")
+      throw result.failure ?? new T3HandoffError("T3_AUTH_FAILED", "T3 reconciliation failed.");
+    return result.use.value;
+  }
   return withT3Session(environment, cwd, dependencies, use);
 }
 

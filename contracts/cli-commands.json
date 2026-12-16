@@ -1244,7 +1244,7 @@
           "conflicts": ["--herdr", "--launch", "--rex", "--sesh", "--switch", "--tab", "--tmux"],
           "deprecated": false,
           "flags": "--t3 [task]",
-          "description": "Hand the created parent workspace to a new T3 Code thread",
+          "description": "Hand the created parent or standalone checkout to a new T3 Code thread",
           "hidden": false,
           "long": "--t3",
           "required": false,
@@ -1318,6 +1318,21 @@
           "semanticPolicyOwner": "structural",
           "short": null,
           "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--t3-open",
+          "description": "Request the hosted thread link in the default browser after acceptance (requires --t3)",
+          "hidden": false,
+          "long": "--t3-open",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "boolean",
           "variadic": false
         },
         {
@@ -1893,6 +1908,21 @@
         {
           "conflicts": [],
           "deprecated": false,
+          "flags": "--t3-handoffs",
+          "description": "Inspect saved create and switch handoffs for --path without dispatch",
+          "hidden": false,
+          "long": "--t3-handoffs",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
           "flags": "--t3-model <slug-or-alias>",
           "description": "T3 model selection",
           "hidden": false,
@@ -1918,6 +1948,21 @@
           "semanticPolicyOwner": "structural",
           "short": null,
           "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--t3-reconcile",
+          "description": "Allow administrative T3 reads to verify --t3-handoffs evidence",
+          "hidden": false,
+          "long": "--t3-reconcile",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "boolean",
           "variadic": false
         },
         {
@@ -4834,6 +4879,21 @@
           "semanticPolicyOwner": "command",
           "short": null,
           "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--t3-open",
+          "description": "Request the hosted thread link in the default browser after acceptance (requires --t3)",
+          "hidden": false,
+          "long": "--t3-open",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "boolean",
           "variadic": false
         },
         {

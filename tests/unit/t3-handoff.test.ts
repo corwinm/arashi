@@ -500,7 +500,14 @@ describe("native T3 receipt protection", () => {
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
       code: "T3_AUTH_CLEANUP_FAILED",
       details: { sessionCleanupFailed: true },
-      result: { status: "succeeded", retry: { safe: false } },
+      result: {
+        status: "succeeded",
+        retry: { safe: false },
+        navigation: {
+          url: expect.stringContaining("https://app.t3.codes/threads/"),
+          reveal: "skipped",
+        },
+      },
     });
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
       code: "T3_DUPLICATE_HANDOFF_BLOCKED",

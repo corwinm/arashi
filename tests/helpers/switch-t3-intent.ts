@@ -202,7 +202,9 @@ export async function switchFixture(roots: string[]) {
           ? "t3 v0.1.15"
           : command.includes("issue")
             ? JSON.stringify({ sessionId: "session-1", token: "TOKEN-CANARY" })
-            : "revoked",
+            : command.includes("list")
+              ? "[]"
+              : "revoked",
       };
     },
   };

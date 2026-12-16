@@ -1,3 +1,5 @@
+import { switchGitIdentity, revalidateSwitchGitIdentity } from "../lib/switch-t3-handoff.ts";
+import { navigation } from "../lib/t3-navigation.ts";
 import { mergeT3Settings } from "../lib/t3-settings.ts";
 /**
  * CLI Command: Create Worktree
@@ -544,6 +546,10 @@ const printT3HandoffResult = (handoff: T3HandoffResult): void => {
   info(
     `T3 environment: ${handoff.environment.id ?? "unavailable"} (server ${handoff.environment.serverVersion ?? "unknown"})`,
   );
+  if (handoff.navigation?.url)
+    info(
+      "Thread link: " + handoff.navigation.url + " (browser: " + handoff.navigation.reveal + ")",
+    );
   const uncertain = handoff.status === "indeterminate" || handoff.status === "dispatching";
   const absent = uncertain ? "unconfirmed" : "not created";
   info(`T3 project: ${handoff.project.id ?? absent}`);
@@ -626,6 +632,7 @@ export interface CreateCommandOptions {
 
   /** Start a T3 Code thread, optionally using the supplied inline task. */
   t3?: boolean | string;
+  t3Open?: boolean;
   t3BaseDir?: string;
   t3Cli?: string;
   t3Provider?: string;
@@ -1317,7 +1324,11 @@ export function createCommand(): Command {
     )
     .option("--herdr", "Launch using Herdr mode (implies --launch)")
     .option("--tmux", "Launch using plain tmux mode (implies --launch and --switch)")
-    .option("--t3 [task]", "Hand the created parent workspace to a new T3 Code thread")
+    .option("--t3 [task]", "Hand the created parent or standalone checkout to a new T3 Code thread")
+    .option(
+      "--t3-open",
+      "Request the hosted thread link in the default browser after acceptance (requires --t3)",
+    )
     .option("--t3-base-dir <path>", "Select the local official T3 data directory (requires --t3)")
     .option("--t3-cli <path>", "Select the installed official t3 executable (requires --t3)")
     .option(
@@ -1441,6 +1452,7 @@ In Rex, --tab opens a focused tab in the invoking pane’s session (requires rex
           process.exit(ERROR_EXIT_CODE);
         } else if (createError instanceof T3HandoffError) {
           error(createError.message);
+          if (createError.result) printT3HandoffResult(createError.result);
           process.exit(ERROR_EXIT_CODE);
         } else if (createError instanceof ConflictAbortedError) {
           warn("Create aborted due to branch/worktree conflicts.");
@@ -1477,9 +1489,14 @@ export async function executeCreate(
   const t3Request = await resolveT3HandoffRequest(options);
   if (
     !t3Request &&
-    [options.t3BaseDir, options.t3Cli, options.t3Provider, options.t3Model, options.t3Effort].some(
-      (value) => value !== undefined,
-    )
+    [
+      options.t3Open,
+      options.t3BaseDir,
+      options.t3Cli,
+      options.t3Provider,
+      options.t3Model,
+      options.t3Effort,
+    ].some((value) => value !== undefined)
   ) {
     throw new T3HandoffError("T3_OPTIONS_REQUIRE_T3", "T3 selection options require --t3.");
   }
@@ -1538,13 +1555,34 @@ export async function executeCreate(
   assertValidBranchName(branchName);
 
   const workspaceContext = await (deps.resolveWorkspaceContext ?? resolveWorkspaceContext)();
+  const prepareEnvironment = async (defaults: Parameters<typeof mergeT3Settings>[1]) => {
+    const t3Settings = t3Request
+      ? mergeT3Settings(
+          {
+            ...(options.t3BaseDir !== undefined ? { baseDir: options.t3BaseDir } : {}),
+            ...(options.t3Cli !== undefined ? { cli: options.t3Cli } : {}),
+            ...(options.t3Provider !== undefined ? { provider: options.t3Provider } : {}),
+            ...(options.t3Model !== undefined ? { model: options.t3Model } : {}),
+            ...(options.t3Effort !== undefined ? { effort: options.t3Effort } : {}),
+          },
+          defaults,
+        )
+      : {};
+    return t3Request
+      ? await (deps.preflightT3Native ?? preflightT3Native)(
+          process.cwd(),
+          deps.t3,
+          t3Settings,
+          options.dryRun === true,
+        )
+      : null;
+  };
   if (workspaceContext.mode === "standalone") {
-    if (t3Request) {
+    if (t3Request && options.moveChanges)
       throw new T3HandoffError(
-        "T3_CONFIGURED_WORKSPACE_REQUIRED",
-        "T3 handoff currently requires a configured coordinated workspace with a parent repository.",
+        "T3_STANDALONE_MOVE_UNSUPPORTED",
+        "Standalone T3 handoff cannot move changes. Prepare the checkout first and use aw switch --t3.",
       );
-    }
     const standalonePolicy = resolveBaseBranchPolicy({
       command: "create",
       config: workspaceContext.config,
@@ -1553,7 +1591,10 @@ export async function executeCreate(
       selectedRepositoryNames: [workspaceContext.repository.name],
       standalone: true,
     });
-    const standaloneDefaults = resolveCreateDefaults(options, workspaceContext.config);
+    const standaloneDefaults = resolveCreateDefaults(
+      t3Request ? { ...options, launch: false, switch: false } : options,
+      workspaceContext.config,
+    );
     if (options.json && standaloneDefaults.shouldLaunch) {
       writeJsonEnvelope(unsupportedJsonModeError("create", "interactive-or-launch"));
       return ERROR_EXIT_CODE;
@@ -1586,19 +1627,68 @@ export async function executeCreate(
             standaloneRequest.source,
             true,
           );
+    const environment = await prepareEnvironment(workspaceContext.config.defaults?.t3);
+    let preparedIdentity: Awaited<ReturnType<typeof switchGitIdentity>> | undefined;
     const standaloneResult = await createStandaloneWorktree(
       workspaceContext,
       branchName,
       options.dryRun === true,
       {
         createBasePlan: standaloneBasePlan,
+        onCheckoutPrepared: t3Request
+          ? async (path) => {
+              preparedIdentity = await switchGitIdentity(path);
+            }
+          : undefined,
+        reuseDestination: t3Request
+          ? (path) => {
+              if (!destinationEntryExists(path)) return false;
+              if (options.conflict !== "REUSE_EXISTING" || lstatSync(path).isSymbolicLink())
+                throw new T3HandoffError(
+                  "T3_WORKSPACE_EXISTS",
+                  "Destination exists. Inspect its handoff before retrying with --conflict REUSE_EXISTING.",
+                );
+              return true;
+            }
+          : undefined,
         hookInputMode,
         quiet: options.json === true,
         skipHooks: options.noHooks === true || options.hooks === false,
       },
     );
     const { targetAction: standaloneTargetAction, ...standaloneOutput } = standaloneResult;
+    let t3Handoff: T3HandoffResult | undefined;
+    if (t3Request && environment) {
+      const workspacePath = standaloneResult.worktreePath;
+      const selected =
+        standaloneResult.reusedCheckout && !options.dryRun
+          ? await switchGitIdentity(workspacePath)
+          : preparedIdentity;
+      if (!options.dryRun && !selected)
+        throw new T3HandoffError("T3_WORKSPACE_CHANGED", "Could not verify the prepared checkout.");
+      if (selected) {
+        const owner = await switchGitIdentity(workspaceContext.mainRoot);
+        if (selected.commonDirectory !== owner.commonDirectory)
+          throw new T3HandoffError(
+            "T3_WORKSPACE_CHANGED",
+            "Created checkout belongs to another repository.",
+          );
+        await revalidateSwitchGitIdentity(workspacePath, selected, branchName);
+      }
+      t3Handoff = await (deps.dispatchT3Handoff ?? dispatchT3Handoff)({
+        workspacePath,
+        branch: branchName,
+        environment,
+        request: t3Request,
+        dryRun: options.dryRun === true,
+        dependencies: deps.t3,
+        selected,
+        requireReceipt: standaloneResult.reusedCheckout,
+      });
+      t3Handoff.navigation = await navigation(t3Handoff, options.t3Open === true);
+    }
     const standaloneData = {
+      ...(t3Handoff ? { t3Handoff } : {}),
       ...workspaceJsonMetadata(workspaceContext),
       ...standaloneOutput,
       ...(standaloneBasePlan
@@ -1624,8 +1714,14 @@ export async function executeCreate(
       success(
         options.dryRun
           ? `Would create worktree at ${standaloneResult.worktreePath}`
-          : `Created worktree at ${standaloneResult.worktreePath}`,
+          : standaloneResult.reusedCheckout
+            ? `Reused worktree at ${standaloneResult.worktreePath}`
+            : `Created worktree at ${standaloneResult.worktreePath}`,
       );
+    }
+    if (t3Handoff) {
+      if (!options.json) printT3HandoffResult(t3Handoff);
+      return ZERO;
     }
     await applyStandaloneCreateOverrides({
       branchName,
@@ -1718,27 +1814,7 @@ export async function executeCreate(
     workspaceWorktreesDirAuthored: loadedConfig.authoredWorktreesDir === true,
   });
   const arashiConfig = effectivePersonalConfig.config;
-  const t3Settings = t3Request
-    ? mergeT3Settings(
-        {
-          ...(options.t3BaseDir !== undefined ? { baseDir: options.t3BaseDir } : {}),
-          ...(options.t3Cli !== undefined ? { cli: options.t3Cli } : {}),
-          ...(options.t3Provider !== undefined ? { provider: options.t3Provider } : {}),
-          ...(options.t3Model !== undefined ? { model: options.t3Model } : {}),
-          ...(options.t3Effort !== undefined ? { effort: options.t3Effort } : {}),
-        },
-        arashiConfig.defaults?.t3,
-      )
-    : {};
-  const t3Environment = t3Request
-    ? await (deps.preflightT3Native ?? preflightT3Native)(
-        process.cwd(),
-        deps.t3,
-        t3Settings,
-        options.dryRun === true,
-      )
-    : null;
-
+  const t3Environment = await prepareEnvironment(arashiConfig.defaults?.t3);
   // 2. Discover repositories (child repos in reposDir)
   // Convert reposDir to absolute path since it may be relative (e.g., "./repos")
   const currentDir = context.executionPath;
@@ -2250,6 +2326,7 @@ export async function executeCreate(
         request: t3Request,
         workspacePath: parentWorktreePath,
       });
+      t3Handoff.navigation = await navigation(t3Handoff, options.t3Open === true);
     } catch (handoffError) {
       if (!(handoffError instanceof T3HandoffError)) throw handoffError;
       t3HandoffError = handoffError;

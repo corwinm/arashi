@@ -999,8 +999,8 @@ describe("CLI command contract", () => {
     const options = contract.commands.flatMap((command) => command.options);
 
     expect(contract.commands).toHaveLength(31);
-    expect(options).toHaveLength(192);
-    expect(new Set(options.map((option) => option.long))).toHaveLength(78);
+    expect(options).toHaveLength(196);
+    expect(new Set(options.map((option) => option.long))).toHaveLength(81);
 
     expect(options.every((option) => option.semanticPolicyOwner.length > 0)).toBe(true);
     expect(

@@ -210,7 +210,16 @@ test.each(["accepted-cleanup", "preparing", "submitting", "prerequisite", "legac
               ? /read-only/
               : /no task was submitted/,
     );
-    if (stage === "accepted-cleanup") expect(handoff.dispatch.status).toBe("succeeded");
+    if (stage === "accepted-cleanup") {
+      expect(out.exitCode).toBe(1);
+      expect(handoff.dispatch.status).toBe("succeeded");
+      expect(handoff).toMatchObject({
+        navigation: {
+          url: "https://app.t3.codes/threads/environment-1/thread-1",
+          reveal: "skipped",
+        },
+      });
+    } else expect(handoff).not.toHaveProperty("navigation.url");
     expect(JSON.stringify(details)).not.toContain("DETAIL-CANARY");
     expect(JSON.stringify(details)).not.toMatch(/\\u001b/);
   },

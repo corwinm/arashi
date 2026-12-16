@@ -34,7 +34,7 @@ function matchesThread(response: JsonObject, receipt: T3HandoffReceipt) {
 }
 
 /** Both the launch response and the HTTP detail snapshot carry a v2 projection. */
-function verifyProjection(response: JsonObject, receipt: T3HandoffReceipt) {
+export function verifyProjection(response: JsonObject, receipt: T3HandoffReceipt) {
   if (!matchesThread(response, receipt)) uncertain();
   const { threadId, messageId } = receipt.native!;
   const projection = record(response.projection);
