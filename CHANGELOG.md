@@ -1,3 +1,9 @@
+## [1.43.0](https://github.com/corwinm/arashi/compare/v1.42.0...v1.43.0) (2026-12-16)
+
+### Features
+
+- **t3:** inspect handoffs, link accepted threads and support standalone create ([#231](https://github.com/corwinm/arashi/issues/231)) ([5e3d2c4](https://github.com/corwinm/arashi/commit/5e3d2c4c8a3ad5183dbc65e855075bca2bd3ae3c))
+
 ## [1.42.0](https://github.com/corwinm/arashi/compare/v1.41.0...v1.42.0) (2026-12-14)
 
 ### Features
