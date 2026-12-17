@@ -117,6 +117,7 @@ export interface FinishRepository {
   dirtyDetails: { staged: boolean; unstaged: boolean; untracked: boolean } | null;
   upstream: { oid: string | null; ahead: number | null; behind: number | null } | null;
   base: {
+    mode: "local" | "remote";
     source: "repository-config" | "workspace-config" | "omitted" | "manual";
     remote: string | null;
     ref: string | null;
@@ -155,10 +156,10 @@ export interface FinishReport {
 interface AssessmentOptions {
   dryRun?: boolean;
   keepBranches?: boolean;
-  manualTargets?: Record<string, { remote: string; ref: string }>;
+  manualTargets?: Record<string, { remote: string | null; ref: string }>;
 }
 const assessedConfiguration = new WeakMap<FinishReport, string>();
-const assessedRemotes = new WeakMap<FinishReport, string>();
+const assessedBases = new WeakMap<FinishReport, string>();
 const readFinishConfig = async (root: string): Promise<Config> =>
   normalizeConfig(JSON.parse(await readFile(join(root, ".arashi", "config.json"), "utf8")));
 const registered = async (main: string, name: string) =>
@@ -235,11 +236,7 @@ export async function correlateGithub(
 
 const remoteIdentity = async (source: string, remote: string): Promise<string> =>
   gitValue(source, "remote", "get-url", remote);
-const remoteSnapshot = async (
-  root: string,
-  report: FinishReport,
-  config: Config,
-): Promise<string> =>
+const baseSnapshot = async (root: string, report: FinishReport, config: Config): Promise<string> =>
   JSON.stringify(
     await Promise.all(
       report.repositories.map(async (repo) => {
@@ -256,6 +253,22 @@ const remoteSnapshot = async (
           if (upstream && upstream !== ".") remotes.add(upstream);
         }
         const available = new Set((await gitValue(source, "remote")).split("\n").filter(Boolean));
+        if (repo.path === ".") {
+          if (repo.base.mode === "local") {
+            if (available.size) throw new Error("REMOTE_ADDED");
+            if (repo.base.ref && repo.base.oid) {
+              const current = await gitValue(
+                source,
+                "show-ref",
+                "--verify",
+                "--hash",
+                repo.base.ref,
+              );
+              if (current !== repo.base.oid) throw new Error("LOCAL_BASE_CHANGED");
+            }
+          }
+          for (const name of available) remotes.add(name);
+        }
         return Promise.all(
           [...remotes]
             .toSorted()
@@ -322,7 +335,12 @@ export async function assessFinish(
   for (const item of entries) {
     const basePolicy = item.policy ?? config.baseBranch;
     const manual = options.manualTargets?.[item.repository];
+    const remoteList = item.isParent
+      ? await gitValue(item.source, "remote").catch(() => null)
+      : null;
+    const local = item.isParent && remoteList === "";
     const base: FinishRepository["base"] = {
+      mode: local ? "local" : "remote",
       source: manual
         ? "manual"
         : item.policy
@@ -330,7 +348,7 @@ export async function assessFinish(
           : config.baseBranch
             ? "workspace-config"
             : "omitted",
-      remote: manual?.remote ?? (basePolicy ? "origin" : null),
+      remote: local ? null : manual ? manual.remote : basePolicy ? "origin" : null,
       ref:
         manual?.ref ?? (basePolicy ? `refs/heads/${normalizeLogicalBranchName(basePolicy)}` : null),
       oid: null,
@@ -418,7 +436,7 @@ export async function assessFinish(
       const [upstreamRemote, upstreamRef] = upstreamIdentity.split("\0");
       if (!upstreamRemote || !upstreamRef) repo.reasons.push(reason("UPSTREAM_ABSENT"));
       if (repo.dirty) repo.reasons.push(reason("DIRTY"));
-      if (!base.remote || !base.ref) repo.reasons.push(reason("BASE_OMITTED"));
+      if (!base.ref) repo.reasons.push(reason("BASE_OMITTED"));
       let privateRepo: string | null = null;
       try {
         privateRepo = await mkdtemp(join(tmpdir(), "arashi-finish-"));
@@ -469,9 +487,23 @@ export async function assessFinish(
             repo.reasons.push(reason("UPSTREAM_UNAVAILABLE"));
           }
         } else if (upstreamRemote || upstreamRef) repo.reasons.push(reason("UPSTREAM_UNAVAILABLE"));
-        if (base.remote && base.ref) {
+        if ((local || base.remote) && base.ref) {
           try {
-            const remoteUrl = await remoteIdentity(item.source, base.remote);
+            if (item.isParent && remoteList === null) throw new Error("REMOTE_LOOKUP_FAILED");
+            if (local) {
+              const resolvedBase = await gitValue(
+                item.source,
+                "rev-parse",
+                "--verify",
+                "--symbolic-full-name",
+                base.ref,
+              );
+              if (!resolvedBase || resolvedBase === `refs/heads/${repo.branch}`) {
+                repo.reasons.push(reason("LOCAL_BASE_INVALID"));
+                throw new Error("LOCAL_BASE_INVALID");
+              }
+            }
+            const remoteUrl = local ? item.source : await remoteIdentity(item.source, base.remote!);
             await privateRemote(privateRepo, remoteUrl);
             await git(
               privateRepo,
@@ -507,28 +539,29 @@ export async function assessFinish(
               repo.integrationEvidence.source = "git-ancestry";
             } catch {
               repo.reasons.push(reason("ANCESTRY_NOT_PROVEN"));
-              repo.integrationEvidence.correlation = await correlateGithub(
-                await remoteIdentity(item.source, "origin").catch(() => ""),
-                repo.branch!,
-                repo.head!,
-                remoteUrl,
-                base.ref,
-                base.oid,
-                async (mergeOid) => {
-                  try {
-                    await git(
-                      privateRepo!,
-                      "merge-base",
-                      "--is-ancestor",
-                      mergeOid,
-                      "refs/finish/base",
-                    );
-                    return true;
-                  } catch {
-                    return false;
-                  }
-                },
-              );
+              if (!local)
+                repo.integrationEvidence.correlation = await correlateGithub(
+                  await remoteIdentity(item.source, "origin").catch(() => ""),
+                  repo.branch!,
+                  repo.head!,
+                  remoteUrl,
+                  base.ref,
+                  base.oid,
+                  async (mergeOid) => {
+                    try {
+                      await git(
+                        privateRepo!,
+                        "merge-base",
+                        "--is-ancestor",
+                        mergeOid,
+                        "refs/finish/base",
+                      );
+                      return true;
+                    } catch {
+                      return false;
+                    }
+                  },
+                );
             }
           } catch {
             repo.reasons.push(reason("FRESH_EVIDENCE_UNAVAILABLE"));
@@ -540,7 +573,10 @@ export async function assessFinish(
       } finally {
         if (privateRepo) await rm(privateRepo, { recursive: true, force: true });
       }
-      if (repo.upstream?.ahead || !repo.upstream) repo.reasons.push(reason("DISCARD_REQUIRED"));
+      const unpublished = repo.upstream
+        ? repo.upstream.ahead !== 0
+        : !(local && repo.integration === "proven" && !upstreamRemote && !upstreamRef);
+      if (unpublished) repo.reasons.push(reason("DISCARD_REQUIRED"));
       operations.push({
         repository: repo.repository,
         type: "worktree_remove",
@@ -614,9 +650,9 @@ export async function assessFinish(
   }
   report.blockers.sort();
   assessedConfiguration.set(report, JSON.stringify(config));
-  assessedRemotes.set(
+  assessedBases.set(
     report,
-    await remoteSnapshot(configurationRoot, report, config).catch(() => "unavailable"),
+    await baseSnapshot(configurationRoot, report, config).catch(() => "unavailable"),
   );
   return report;
 }
@@ -698,7 +734,7 @@ function renderHumanFinish(report: FinishReport): string {
       `  ${repo.repository} (${humanValue(repo.path)}): ${humanValue(repo.branch)} at ${humanValue(repo.head)}`,
       `    Changes: ${humanValue(repo.dirty)} (staged ${humanValue(repo.dirtyDetails?.staged ?? null)}, unstaged ${humanValue(repo.dirtyDetails?.unstaged ?? null)}, untracked ${humanValue(repo.dirtyDetails?.untracked ?? null)})`,
       `    Upstream: ${humanValue(repo.upstream?.oid ?? null)} (ahead ${humanValue(repo.upstream?.ahead ?? null)}, behind ${humanValue(repo.upstream?.behind ?? null)})`,
-      `    Base: ${repo.base.source}, ${humanValue(repo.base.remote)}:${humanValue(repo.base.ref)} at ${humanValue(repo.base.oid)}`,
+      `    Base: ${repo.base.source}, ${repo.base.mode} ${repo.base.remote ? repo.base.remote + ":" : ""}${humanValue(repo.base.ref)} at ${humanValue(repo.base.oid)}`,
       `    Integration: ${repo.integration} (${repo.integrationEvidence.source}, fresh ${repo.integrationEvidence.fresh}, correlation ${repo.integrationEvidence.correlation})`,
       `    Reasons: ${repo.reasons.join(", ") || "none"}`,
     );
@@ -758,7 +794,7 @@ export async function runFinishRemoval(
     hookInput?: boolean;
   },
   invocationPath: string,
-  manualTargets: Record<string, { remote: string; ref: string }> = {},
+  manualTargets: Record<string, { remote: string | null; ref: string }> = {},
 ): Promise<{ code: number; result: RemovalSummary | null; invalidated: boolean }> {
   if (!report.cleanupPlan || report.blockers.length)
     return { code: 1, result: null, invalidated: true };
@@ -777,11 +813,11 @@ export async function runFinishRemoval(
   const acceptedConfigText = JSON.stringify(acceptedConfig);
   if (assessedConfiguration.get(report) !== acceptedConfigText)
     return { code: 1, result: null, invalidated: true };
-  const acceptedRemotes = assessedRemotes.get(report);
+  const acceptedBases = assessedBases.get(report);
   if (
-    acceptedRemotes === "unavailable" ||
-    (await remoteSnapshot(configurationRoot, report, acceptedConfig).catch(() => "unavailable")) !==
-      acceptedRemotes
+    acceptedBases === "unavailable" ||
+    (await baseSnapshot(configurationRoot, report, acceptedConfig).catch(() => "unavailable")) !==
+      acceptedBases
   )
     return { code: 1, result: null, invalidated: true };
   const accepted = JSON.stringify(
@@ -809,9 +845,9 @@ export async function runFinishRemoval(
         throw new Error("FINISH_CONFIG_INVALIDATED");
       }
       if (
-        (await remoteSnapshot(configurationRoot, report, acceptedConfig).catch(
+        (await baseSnapshot(configurationRoot, report, acceptedConfig).catch(
           () => "unavailable",
-        )) !== acceptedRemotes
+        )) !== acceptedBases
       ) {
         invalidated = true;
         throw new Error("FINISH_REMOTE_INVALIDATED");
@@ -962,7 +998,7 @@ export async function confirmUnknownCompletion(
   const message = unknown
     .map(
       (repo) =>
-        `${displayLabel(repo.repository)} -> ${repo.base.remote && displayLabel(repo.base.remote)}:${repo.base.ref && displayLabel(repo.base.ref)} (${repo.reasons.join(", ") || "UNKNOWN"})`,
+        `${displayLabel(repo.repository)} -> ${repo.base.remote ? displayLabel(repo.base.remote) : repo.base.mode}:${repo.base.ref && displayLabel(repo.base.ref)} (${repo.reasons.join(", ") || "UNKNOWN"})`,
     )
     .join("; ");
   const confirmation = await ask(`Manually confirm completion for ALL: ${message}?`);
@@ -1068,7 +1104,7 @@ export function createCommand(): Command {
           await previewFinishPlan(report, candidates[0].path, options);
           if (options.dryRun) return done(0, report);
           if (report.readiness === "blocked") return done(1, report, "FINISH_INELIGIBLE");
-          const manualTargets: Record<string, { remote: string; ref: string }> = {};
+          const manualTargets: Record<string, { remote: string | null; ref: string }> = {};
           if (!options.json && process.stdin.isTTY && !options.dryRun) {
             for (const repo of report.repositories.filter((entry) => !entry.base.ref)) {
               const chosen = await input(
@@ -1076,6 +1112,10 @@ export function createCommand(): Command {
               );
               if (chosen.status !== "ok" || !validManualBaseRef(chosen.value))
                 return done(2, report, "CONFIRMATION_DECLINED");
+              if (repo.base.mode === "local") {
+                manualTargets[repo.repository] = { ref: chosen.value, remote: null };
+                continue;
+              }
               const remote = await input(`Remote for ${displayLabel(repo.repository)}:`);
               const source =
                 repo.path === "."
@@ -1111,11 +1151,7 @@ export function createCommand(): Command {
               return done(2, report, "CONFIRMATION_DECLINED");
           }
           const discards = report.repositories.filter(
-            (repo) =>
-              repo.dirty ||
-              !repo.upstream ||
-              repo.upstream.ahead === null ||
-              repo.upstream.ahead > 0,
+            (repo) => repo.dirty || repo.reasons.includes("DISCARD_REQUIRED"),
           );
           if (discards.length && !options.force) {
             if (options.json || !process.stdin.isTTY)

@@ -83,6 +83,177 @@ afterEach(async () => {
 });
 
 describe("finish assessment with real Git repositories", () => {
+  it("proves unchanged local meta while keeping child verification remote", async () => {
+    const f = await fixture();
+    git(f.main, "remote", "remove", "origin");
+    const report = await assessFinish(f.parent, f.main);
+    const [meta, child] = report.repositories;
+    expect(meta.base).toMatchObject({
+      mode: "local",
+      remote: null,
+      oid: git(f.main, "rev-parse", "main"),
+    });
+    expect(meta.integration).toBe("proven");
+    expect(meta.reasons).not.toContain("DISCARD_REQUIRED");
+    expect(child.base).toMatchObject({ mode: "remote", remote: "origin" });
+    expect(child.integration).toBe("proven");
+    git(f.child, "remote", "remove", "origin");
+    expect((await assessFinish(f.parent, f.main)).repositories[1].integration).toBe("unknown");
+  });
+
+  it("never uses the branch being removed as local integration proof", async () => {
+    const f = await fixture();
+    git(f.main, "remote", "remove", "origin");
+    git(f.parent, "commit", "--allow-empty", "-m", "only on feature");
+    const path = join(f.main, ".arashi", "config.json");
+    const config = JSON.parse(await readFile(path, "utf8"));
+    config.meta = { baseBranch: "feature" };
+    await writeFile(path, JSON.stringify(config));
+    const run = spawnSync(
+      "bun",
+      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--json", "--force"],
+      { cwd: f.main, encoding: "utf8" },
+    );
+    expect(run.status).toBe(2);
+    const meta = JSON.parse(run.stdout).error.details.repositories[0];
+    expect(meta.integration).toBe("unknown");
+    expect(meta.reasons).toContain("LOCAL_BASE_INVALID");
+    expect(git(f.main, "rev-parse", "feature")).toBe(git(f.parent, "rev-parse", "HEAD"));
+    git(f.main, "symbolic-ref", "refs/heads/alias", "refs/heads/feature");
+    const manualTargets = { [meta.repository]: { remote: null, ref: "refs/heads/alias" } };
+    const report = await assessFinish(f.parent, f.main, { manualTargets });
+    expect(report.repositories[0].integration).toBe("unknown");
+    await confirmUnknownCompletion(report, async (message) => {
+      expect(message).toContain("local:refs/heads/alias");
+      return { status: "ok", value: false };
+    });
+  });
+
+  it("shows local evidence and invalidates a moved base before cleanup", async () => {
+    const f = await fixture();
+    git(f.main, "remote", "remove", "origin");
+    const report = await assessFinish(f.parent, f.main);
+    const preview = spawnSync(
+      "bun",
+      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--dry-run"],
+      { cwd: f.main, encoding: "utf8" },
+    );
+    expect(preview.stdout).toContain(
+      `local refs/heads/main at ${git(f.main, "rev-parse", "main")}`,
+    );
+    expect(preview.stdout).toContain("remote origin:refs/heads/main");
+    git(f.main, "commit", "--allow-empty", "-m", "moved");
+    expect(await runFinishRemoval(report, f.parent, { force: true }, f.main)).toMatchObject({
+      code: 1,
+      invalidated: true,
+      result: null,
+    });
+    expect(git(f.main, "worktree", "list", "--porcelain")).toContain(f.parent);
+  });
+
+  it("requires integration before waiving missing upstream and preserves dirty changes", async () => {
+    const f = await fixture();
+    git(f.main, "remote", "remove", "origin");
+    git(f.child, "worktree", "remove", f.nested);
+    git(f.parent, "commit", "--allow-empty", "-m", "feature");
+    const run = (...args: string[]) =>
+      spawnSync(
+        "bun",
+        [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--json", ...args],
+        { cwd: f.main, encoding: "utf8" },
+      );
+    const unknown = run("--force");
+    expect(unknown.status).toBe(2);
+    expect(unknown.stdout).toContain("CONFIRMATION_REQUIRED");
+    expect(
+      JSON.parse(unknown.stdout).error.details.repositories[0].integrationEvidence.correlation,
+    ).toBe("not-attempted");
+    git(f.main, "merge", "--no-ff", "feature", "-m", "merged");
+    expect(run().stdout).toContain("REMOVE_CONFIRMATION_REQUIRED");
+    await writeFile(join(f.parent, "dirty"), "keep");
+    expect(run().stdout).toContain("DISCARD_CONFIRMATION_REQUIRED");
+    expect(await readFile(join(f.parent, "dirty"), "utf8")).toBe("keep");
+  });
+
+  it("uses meta policy before workspace policy and supports manual local bases", async () => {
+    const f = await fixture(false);
+    git(f.main, "remote", "remove", "origin");
+    const meta = (await assessFinish(f.parent, f.main)).repositories[0];
+    expect(meta.integration).toBe("unknown");
+    const manualTargets = { [meta.repository]: { remote: null, ref: "refs/heads/main" } };
+    expect(
+      (await assessFinish(f.parent, f.main, { manualTargets })).repositories[0].integration,
+    ).toBe("proven");
+    const path = join(f.main, ".arashi", "config.json");
+    const config = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(
+      path,
+      JSON.stringify({ ...config, baseBranch: "main", meta: { baseBranch: "missing" } }),
+    );
+    expect((await assessFinish(f.parent, f.main)).repositories[0]).toMatchObject({
+      integration: "unknown",
+      base: { ref: "refs/heads/missing", oid: null },
+    });
+  });
+
+  it.each(["rename origin other", "set-url origin /nonexistent-arashi-406"])(
+    "never falls back after remote %s",
+    async (args) => {
+      const f = await fixture();
+      git(f.main, "remote", ...args.split(" "));
+      expect((await assessFinish(f.parent, f.main)).repositories[0]).toMatchObject({
+        integration: "unknown",
+        base: { mode: "remote", oid: null },
+      });
+    },
+  );
+
+  it.each(["commit --allow-empty -m moved", "config remote.other.url ."])(
+    "invalidates local evidence after hook runs git %s",
+    async (args) => {
+      const f = await fixture();
+      git(f.main, "remote", "remove", "origin");
+      const path = join(f.main, ".arashi", "config.json");
+      const config = JSON.parse(await readFile(path, "utf8"));
+      config.hooks = { scripts: { "pre-remove": "git -C '" + f.main + "' " + args } };
+      await writeFile(path, JSON.stringify(config));
+      const report = await assessFinish(f.parent, f.main);
+      expect(await runFinishRemoval(report, f.parent, { force: true }, f.main)).toMatchObject({
+        code: 1,
+        invalidated: true,
+      });
+      expect(git(f.main, "worktree", "list", "--porcelain")).toContain(f.parent);
+    },
+  );
+  it.skipIf(process.platform === "win32")("keeps a failed remote listing unknown", async () => {
+    const f = await fixture();
+    git(f.main, "remote", "remove", "origin");
+    const bin = join(f.root, "bin");
+    await mkdir(bin);
+    const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
+if [ "$1" = remote ] && [ "$#" = 1 ]; then exit 1; fi
+exec '${realGit}' "$@"
+`,
+      { mode: 0o700 },
+    );
+    const result = spawnSync(
+      "bun",
+      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--dry-run", "--json"],
+      {
+        cwd: f.main,
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      },
+    );
+    expect(JSON.parse(result.stdout).data.repositories[0]).toMatchObject({
+      integration: "unknown",
+      base: { mode: "remote", oid: null },
+    });
+  });
+
   it("renders a screened human dry-run assessment and ordered cleanup plan", async () => {
     const f = await fixture();
     const proc = spawnSync(
@@ -899,8 +1070,9 @@ describe("finish assessment with real Git repositories", () => {
     expect(await realpath(await discoverFinishRoot(parent))).toBe(await realpath(bare));
     const report = await assessFinish(parent, parent);
     expect(report.repositories[0].branch).toBe("feature");
+    expect(report.repositories[0].base.mode).toBe("local");
     await previewFinishPlan(report, parent, {});
-    expect(report.readiness).toBe("unknown");
+    expect(report.readiness).toBe("ready");
     expect(report.cleanupPlan).not.toBeNull();
   });
   it("compares hook paths with injected Windows separators and drive casing", () => {
@@ -1056,7 +1228,7 @@ describe("finish assessment with real Git repositories", () => {
       const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
       await writeFile(
         join(bin, "git"),
-        `#!/bin/sh\nif [ "$1" = worktree ] && [ "$2" = remove ] && [ "$3" = '${f.nested}' ]; then echo GIT_SECRET_CANARY >&2; exit 1; fi\nexec '${realGit}' "$@"\n`,
+        `#!/bin/sh\nif [ "$1" = worktree ] && [ "$2" = remove ] && [ "$3" -ef '${f.nested}' ]; then echo GIT_SECRET_CANARY >&2; exit 1; fi\nexec '${realGit}' "$@"\n`,
         { mode: 0o700 },
       );
       const result = spawnSync(
@@ -1277,9 +1449,9 @@ describe("finish assessment with real Git repositories", () => {
       expect(proc.stdout).toContain("Finish assessment: workspace");
     }
   });
-  it("keeps an absent base remote as stable unknown evidence for manual completion", async () => {
+  it("keeps a missing origin among other remotes unknown for manual completion", async () => {
     const f = await fixture();
-    git(f.main, "remote", "remove", "origin");
+    git(f.main, "remote", "rename", "origin", "other");
     const report = await assessFinish(f.parent, f.main);
     expect(report.repositories[0].integration).toBe("unknown");
     await previewFinishPlan(report, f.parent, {});
