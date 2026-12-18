@@ -121,7 +121,7 @@ const ciContractErrors = (source: string): string[] => {
     !dependencyRuntime.includes("matrix.install-dependencies")
   )
     errors.push("runtime: dependency-backed acceptance must use pinned pnpm and Node 24");
-  if (!acceptance.includes("version: 11.22.0"))
+  if (!acceptance.includes("version: 12.30.1"))
     errors.push("runtime: dependency-backed acceptance must use pinned pnpm");
   if (!acceptance.includes("pnpm install --frozen-lockfile"))
     errors.push("runtime: dependency-backed acceptance must use the frozen lockfile");
