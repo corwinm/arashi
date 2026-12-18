@@ -225,6 +225,45 @@ describe("finish assessment with real Git repositories", () => {
       expect(git(f.main, "worktree", "list", "--porcelain")).toContain(f.parent);
     },
   );
+  it.skipIf(process.platform === "win32")(
+    "aborts when only the final post-hook base snapshot fails",
+    async () => {
+      const f = await fixture();
+      git(f.main, "remote", "remove", "origin");
+      const path = join(f.main, ".arashi", "config.json");
+      const config = JSON.parse(await readFile(path, "utf8"));
+      const hooked = join(f.root, "hooked");
+      const refreshed = join(f.root, "refreshed");
+      config.hooks = { scripts: { "pre-remove": `touch '${hooked}'` } };
+      await writeFile(path, JSON.stringify(config));
+      const bin = join(f.root, "bin");
+      await mkdir(bin);
+      const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+      // Let the gate's initial snapshot succeed, then fail after the new ancestry check.
+      await writeFile(
+        join(bin, "git"),
+        `#!/bin/sh
+if [ -f '${hooked}' ] && [ "$1" = merge-base ]; then touch '${refreshed}'; fi
+if [ -f '${refreshed}' ] && [ "$*" = "show-ref --verify --hash refs/heads/main" ]; then exit 1; fi
+exec '${realGit}' "$@"
+`,
+        { mode: 0o700 },
+      );
+      const result = spawnSync(
+        "bun",
+        [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--force", "--json"],
+        {
+          cwd: f.main,
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        },
+      );
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout).error.code).toBe("FINISH_EVIDENCE_INVALIDATED");
+      expect(git(f.main, "worktree", "list", "--porcelain")).toContain(f.parent);
+      expect(git(f.child, "worktree", "list", "--porcelain")).toContain(f.nested);
+    },
+  );
   it.skipIf(process.platform === "win32")("keeps a failed remote listing unknown", async () => {
     const f = await fixture();
     git(f.main, "remote", "remove", "origin");

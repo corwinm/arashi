@@ -895,6 +895,7 @@ export async function runFinishRemoval(
           manualTargets,
         });
         if (
+          assessedBases.get(refreshed) !== acceptedBases ||
           JSON.stringify(refreshed.repositories) !== accepted ||
           JSON.stringify(refreshed.cleanupPlan?.operations) !== JSON.stringify(expected)
         ) {
@@ -1175,21 +1176,22 @@ export function createCommand(): Command {
             manualTargets,
           });
           if (
+            assessedBases.get(reassessed) !== assessedBases.get(report) ||
             JSON.stringify(reassessed.repositories) !==
-            JSON.stringify(
-              report.repositories.map((repo) => ({
-                ...repo,
-                integration:
-                  repo.integration === "manually-confirmed" ? "unknown" : repo.integration,
-                integrationEvidence: {
-                  ...repo.integrationEvidence,
-                  source:
-                    repo.integrationEvidence.source === "manual"
-                      ? "none"
-                      : repo.integrationEvidence.source,
-                },
-              })),
-            )
+              JSON.stringify(
+                report.repositories.map((repo) => ({
+                  ...repo,
+                  integration:
+                    repo.integration === "manually-confirmed" ? "unknown" : repo.integration,
+                  integrationEvidence: {
+                    ...repo.integrationEvidence,
+                    source:
+                      repo.integrationEvidence.source === "manual"
+                        ? "none"
+                        : repo.integrationEvidence.source,
+                  },
+                })),
+              )
           )
             return done(1, report, "FINISH_EVIDENCE_INVALIDATED");
           const removal = await runFinishRemoval(
