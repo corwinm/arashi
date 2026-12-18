@@ -254,7 +254,10 @@ export function createCommand(): Command {
       "Exact local intent (default); resolved followups use deliberate distinct IDs; requires --t3",
     )
     .option("--path", "Treat argument as exact worktree path")
-    .option("--sesh", "Use sesh in tmux mode")
+    .option(
+      "--sesh",
+      "Use sesh in tmux or local Rex (sesh 2.36+, Remote Control, no Rex --sesh --tab)",
+    )
     .option("--tmux", "Force launch in a new plain tmux window")
     .option("--rex", "Open a fresh Rex session in the invoking app (with --tab, open a Rex tab)")
     .option("--herdr", "Open or focus the selected worktree in Herdr")
