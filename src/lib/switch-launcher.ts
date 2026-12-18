@@ -472,8 +472,9 @@ export async function preflightLaunchSwitchTarget(
         SwitchCommandErrorCode.SESH_NOT_FOUND,
       );
     }
-    await checkSeshBackend(env, tmux);
+    // tmux starts sesh in the server window environment, which can differ from ours.
     if (!tmux) {
+      await checkSeshBackend(env);
       const ctx = { env, cwd: process.cwd(), runProcess };
       const version = await runProcess(["sesh", "--version"], { env, cwd: ctx.cwd });
       const release = version.stdout.trim().match(/^sesh version v?(2\.\d+\.\d+)$/);

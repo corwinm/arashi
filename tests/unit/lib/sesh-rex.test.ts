@@ -125,3 +125,62 @@ test("scopes every Rex snapshot to the invoking pane and never retries creation 
   for (const cmd of snapshots) expect(cmd.slice(3, 5)).toEqual(["-s", seshEnv.REX_BLOCK]);
   expect(calls.some((cmd) => cmd.includes("call") && cmd.includes("client.perform"))).toBe(false);
 });
+
+test("does not create a duplicate when a listed Rex session has no readable cwd", async () => {
+  const { calls, runProcess } = seshFixture();
+  await expect(
+    launchSwitchTarget(candidate, options, {
+      platform: "darwin",
+      env: seshEnv,
+      runProcess: async (cmd, opts) =>
+        cmd.includes("do")
+          ? {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ paths: { [source]: "/other", [destination]: false } }),
+            }
+          : runProcess(cmd, opts),
+    }),
+  ).rejects.toThrow("every Rex session directory");
+  expect(calls.some((cmd) => cmd.includes("connect"))).toBe(false);
+});
+
+test.each([true, false])(
+  "rejects a changed directory through selection (reuse %s)",
+  async (reuse) => {
+    const { calls, runProcess } = seshFixture();
+    let selected = false;
+    await expect(
+      launchSwitchTarget(candidate, options, {
+        platform: "darwin",
+        env: seshEnv,
+        runProcess: async (cmd, opts) => {
+          const reply = await runProcess(cmd, opts);
+          if (cmd.includes("client.perform") && cmd.includes("call")) selected = true;
+          if (cmd.includes("do") && (reuse || selected))
+            return {
+              ...reply,
+              stdout: JSON.stringify({
+                paths: {
+                  [source]: "/other",
+                  [destination]: selected ? "/wrong" : candidate.worktreePath,
+                },
+              }),
+            };
+          return reply;
+        },
+      }),
+    ).rejects.toThrow("directory changed");
+    expect(calls.filter((cmd) => cmd.includes("connect"))).toHaveLength(reuse ? 0 : 1);
+  },
+);
+
+test("leaves the server window environment to tmux", async () => {
+  const { calls, runProcess } = seshFixture();
+  await launchSwitchTarget(candidate, options, {
+    platform: "darwin",
+    env: { ...rexEnv, HERDR_ENV: "1" },
+    runProcess,
+  });
+  expect(calls.map((cmd) => cmd[0])).toEqual(["which", "tmux"]);
+});
