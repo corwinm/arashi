@@ -1,3 +1,9 @@
+## [1.43.1](https://github.com/corwinm/arashi/compare/v1.43.0...v1.43.1) (2026-12-18)
+
+### Bug Fixes
+
+- **finish:** verify local integration for meta repositories without remotes ([#232](https://github.com/corwinm/arashi/issues/232)) ([f3e453b](https://github.com/corwinm/arashi/commit/f3e453be4c132d9a910d383152fb68a176208486)), closes [corwinm/arashi-arashi#406](https://github.com/corwinm/arashi-arashi/issues/406)
+
 ## [1.43.0](https://github.com/corwinm/arashi/compare/v1.42.0...v1.43.0) (2026-12-16)
 
 ### Features
