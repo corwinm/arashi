@@ -1,6 +1,6 @@
 # CLI performance benchmarks
 
-Use the repository contributor toolchain: Node.js 24.18.0 or later and pnpm 11.22.0. The package's
+Use the repository contributor toolchain: Node.js 24.18.0 or later and pnpm 12.30.1. The package's
 broader `engines.node` range applies to the installed npm launcher, not repository development
 scripts.
 
