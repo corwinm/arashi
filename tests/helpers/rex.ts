@@ -50,3 +50,29 @@ export function rexFixture(overrides: Record<string, unknown> = {}) {
   };
   return { calls, runProcess };
 }
+
+export const seshEnv = { REX_BLOCK: block, TERM_PROGRAM: "rex" };
+export function seshFixture(overrides: Record<string, unknown> = {}) {
+  const fixture = rexFixture({
+    "client.list": { clients: [{ ...app, principal: { transport: "unix" } }] },
+    ...overrides,
+  });
+  let cwd: string | undefined;
+  const runProcess: SwitchProcessRunner = async (command, options) => {
+    const result = await fixture.runProcess(command, options);
+    if (command.includes("--version")) return { ...result, stdout: "sesh version 2.36.0" };
+    if (command.includes("connect")) cwd = command.at(-1);
+    if (command.includes("do"))
+      return {
+        ...result,
+        stdout: JSON.stringify({
+          paths: {
+            [source]: "/other/feature-switch-command",
+            ...(cwd ? { [destination]: cwd } : {}),
+          },
+        }),
+      };
+    return result;
+  };
+  return { calls: fixture.calls, runProcess };
+}

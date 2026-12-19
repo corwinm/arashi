@@ -4,7 +4,7 @@ import { basename, join } from "path";
 import { afterEach, describe, expect, test } from "vitest";
 import { executeCreate } from "../../src/commands/create.ts";
 import { SwitchCommandError, SwitchCommandErrorCode } from "../../src/types/switch.ts";
-import { rexFixture, rexEnv, destination } from "../helpers/rex.ts";
+import { seshEnv, seshFixture, rexFixture, rexEnv, destination } from "../helpers/rex.ts";
 import { spawn } from "../helpers/node-runtime.ts";
 
 const roots: string[] = [];
@@ -118,6 +118,39 @@ afterEach(async () => {
 });
 
 describe("configured create launch in a real workspace", () => {
+  test.each([true, false])(
+    "rejects unsafe sesh launches before branch creation (tab %s)",
+    async (tab) => {
+      const root = await createConfiguredRepository("sesh");
+      process.chdir(root);
+      const { calls, runProcess } = seshFixture({
+        "client.inspect": new Error("Remote Control denied"),
+      });
+      await expect(
+        executeCreate("blocked-sesh", tab ? { tab: true, sesh: true } : {}, {
+          env: seshEnv,
+          platform: "darwin",
+          runProcess,
+        }),
+      ).rejects.toThrow(tab ? "Rex tab" : "Remote Control denied");
+      expect((await runCapture(root, ["git", "branch", "--list", "blocked-sesh"])).stdout).toBe("");
+      expect(calls.some((cmd) => cmd.includes("connect"))).toBe(false);
+    },
+  );
+
+  test("configured sesh dry run requires no live Rex client", async () => {
+    const root = await createConfiguredRepository("sesh");
+    process.chdir(root);
+    const { calls, runProcess } = seshFixture();
+    await executeCreate(
+      "preview-sesh",
+      { dryRun: true },
+      { env: { TERM_PROGRAM: "rex" }, platform: "darwin", runProcess },
+    );
+    expect(calls).toEqual([]);
+    expect((await runCapture(root, ["git", "branch", "--list", "preview-sesh"])).stdout).toBe("");
+  });
+
   test("rejects missing Rex client.perform before creating a branch", async () => {
     const root = await createConfiguredRepository("rex");
     process.chdir(root);
@@ -132,6 +165,33 @@ describe("configured create launch in a real workspace", () => {
     );
     expect(calls.some((cmd) => cmd.includes("call") && cmd.includes("session.create"))).toBe(false);
   });
+  test.each([true, false])(
+    "preserves the real worktree when sesh Rex selection fails (configured %s)",
+    async (configured) => {
+      const root = configured
+        ? await createConfiguredRepository("sesh")
+        : await createStandaloneRepository();
+      process.chdir(root);
+      const { calls, runProcess } = seshFixture({
+        "client.perform": new Error("Remote Control denied"),
+      });
+      const result = executeCreate("rex-test", configured ? {} : { sesh: true }, {
+        env: seshEnv,
+        platform: "darwin",
+        runProcess,
+      });
+      await expect(result).rejects.toThrow(destination);
+      await expect(result).rejects.toThrow("Remote Control denied");
+      const launches = calls.filter((cmd) => cmd.includes("connect"));
+      expect(launches).toHaveLength(1);
+      const worktree = launches[0]!.at(-1)!;
+      const base = configured ? ".arashi/worktrees" : ".worktrees";
+      expect(await realpath(worktree)).toBe(await realpath(join(root, base, "rex-test")));
+      expect(
+        calls.filter((cmd) => cmd.includes("call") && cmd.includes("client.perform")),
+      ).toHaveLength(1);
+    },
+  );
   test.each([true, false])(
     "preserves the real worktree when Rex selection fails (configured %s)",
     async (configured) => {
