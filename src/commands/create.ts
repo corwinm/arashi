@@ -1317,7 +1317,10 @@ export function createCommand(): Command {
       "--tab",
       "Launch the created worktree in a tab; bypasses configured launch defaults and implies --launch and --switch",
     )
-    .option("--sesh", "Launch using sesh mode (implies --launch)")
+    .option(
+      "--sesh",
+      "Use sesh in tmux or local Rex (sesh 2.36+, Remote Control, no Rex --sesh --tab) (implies --launch)",
+    )
     .option(
       "--rex",
       "Open a fresh Rex session or use --tab for a Rex tab (implies --launch and --switch)",

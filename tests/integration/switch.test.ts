@@ -4,7 +4,7 @@ import {
   resolveSwitchResolution,
 } from "../../src/commands/switch.ts";
 import type { SwitchCommandOptions, SwitchExecutionResult } from "../../src/commands/switch.ts";
-import { client, destination, rexEnv, rexFixture } from "../helpers/rex.ts";
+import { client, destination, rexEnv, seshEnv, seshFixture, rexFixture } from "../helpers/rex.ts";
 import { runtime } from "../helpers/node-runtime.ts";
 import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import { join, resolve } from "path";
@@ -1909,6 +1909,53 @@ describe("switch command integration", () => {
     ]);
   });
 
+  test.each([true, false])("selects the exact local sesh path (explicit %s)", async (explicit) => {
+    const { calls, runProcess } = seshFixture();
+    const result = await executeSwitch(undefined, explicit ? { sesh: true } : {}, {
+      discoverSwitchCandidates: async () => ({
+        candidates: [
+          {
+            ...candidate,
+            worktreePath: resolvedPath("/tmp/O'Brien & $(pwd)/feature-switch-command"),
+          },
+        ],
+        skippedCount: 0,
+      }),
+      env: seshEnv,
+      findWorkspaceRoot: async () => "/workspace",
+      loadWorkspaceRepositories: async () => ({
+        config: {
+          defaults: { switch: { mode: explicit ? "cd" : "sesh" } },
+          repos: {},
+          reposDir: "./repos",
+          version: "1.0.0",
+        },
+        repositories: [],
+      }),
+      platform: "darwin",
+      runProcess,
+      stdinIsTTY: false,
+      stdoutIsTTY: false,
+    });
+    expect(calls.filter((cmd) => cmd.includes("connect"))).toEqual([
+      [
+        "sesh",
+        "connect",
+        "--background",
+        resolvedPath("/tmp/O'Brien & $(pwd)/feature-switch-command"),
+      ],
+    ]);
+    expect(result.launchMode).toBe("sesh");
+    const actions = calls.filter(
+      (call) => call.includes("call") && call.includes("client.perform"),
+    );
+    expect(actions).toHaveLength(1);
+    expect(JSON.parse(actions[0]!.at(-1)!)).toEqual({
+      action: "session.select",
+      args: { session_id: destination },
+      client_id: client,
+    });
+  });
   test.each([true, false])(
     "selects a fresh session in the invoking Rex app over nested tmux (explicit %s)",
     async (explicit) => {

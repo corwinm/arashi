@@ -9,13 +9,13 @@ export interface RexTarget {
   client: string;
   source: string;
 }
-type Context = SwitchProcessRunOptions & { runProcess: SwitchProcessRunner };
+export type Context = SwitchProcessRunOptions & { runProcess: SwitchProcessRunner };
 const api = ["rex", "--autostart=false", "api", "call"];
 
 function fail(message: string): never {
   throw new SwitchCommandError(message, SwitchCommandErrorCode.LAUNCH_FAILED, { launcher: "rex" });
 }
-function fullId(value: unknown, kind: string): value is string {
+export function fullId(value: unknown, kind: string): value is string {
   return (
     typeof value === "string" &&
     value.startsWith(`${kind}:`) &&
@@ -23,7 +23,7 @@ function fullId(value: unknown, kind: string): value is string {
   );
 }
 
-async function request(ctx: Context, command: string[]): Promise<Record<string, unknown>> {
+export async function request(ctx: Context, command: string[]): Promise<Record<string, unknown>> {
   const result = await ctx.runProcess(command, { cwd: ctx.cwd, env: ctx.env });
   if (result.exitCode !== 0) {
     throw new Error(result.stderr.trim() || "Rex request failed");
@@ -39,8 +39,9 @@ export async function preflightRexSession(
   ctx: Context,
   block: string,
   source: unknown,
+  localOnly = false,
 ): Promise<RexTarget> {
-  const target = await verifyRexApp(ctx, block, source);
+  const target = await verifyRexApp(ctx, block, source, localOnly);
   // An advertised app action also needs a server capable of dispatching it.
   await requireMethod(
     ctx,
@@ -87,6 +88,7 @@ export async function verifyRexApp(
   ctx: Context,
   block: string,
   source: unknown,
+  localOnly = false,
 ): Promise<RexTarget> {
   if (!fullId(source, "session")) {
     fail("Cannot identify the source Rex session.");
@@ -109,6 +111,7 @@ export async function verifyRexApp(
     if (
       attached.length !== 1 ||
       attached[0].info?.kind !== "app" ||
+      (localOnly && attached[0].principal?.transport !== "unix") ||
       attached[0].connection_state === "lost"
     ) {
       fail("Cannot uniquely verify the attached Rex app.");
@@ -135,7 +138,7 @@ export async function verifyRexApp(
       !Array.isArray(inspection.actions) ||
       !inspection.actions.some((action) => action?.name === "session.select")
     ) {
-      fail("The attached Rex app must support session.select.");
+      fail("The attached Rex app must support session.select. Check Rex Remote Control.");
     }
     return { block, client, source };
   } catch (error) {
@@ -226,26 +229,35 @@ export async function launchRexSession(
     ) {
       throw new Error("Invalid initial Rex window.");
     }
-    const current = await verifyRexApp(ctx, target.block, target.source);
-    if (current.client !== target.client) {
-      throw new Error("Rex pane owner changed.");
-    }
-    const reply = await request(ctx, [
-      ...api,
-      "client.perform",
-      JSON.stringify({
-        action: "session.select",
-        args: { session_id: id },
-        client_id: target.client,
-      }),
-    ]);
-    if (!confirmedSelection(reply, target.client, id)) {
-      throw new Error("Missing Rex app acknowledgement.");
-    }
+    await selectRexSession(ctx, target, id);
   } catch (error) {
     fail(
       `Created Rex session "${label}" (${id}), but could not confirm selection. ${String(error)} Select it manually in Rex or retry selection only: rex --autostart=false -C ${target.client} do session.select session_id=${id}`,
     );
   }
   return { command, disposition: "window", mode: "rex" } as const;
+}
+
+export async function selectRexSession(
+  ctx: Context,
+  target: RexTarget,
+  id: string,
+  localOnly = false,
+) {
+  const current = await verifyRexApp(ctx, target.block, target.source, localOnly);
+  if (current.client !== target.client) {
+    throw new Error("Rex pane owner changed.");
+  }
+  const reply = await request(ctx, [
+    ...api,
+    "client.perform",
+    JSON.stringify({
+      action: "session.select",
+      args: { session_id: id },
+      client_id: target.client,
+    }),
+  ]);
+  if (!confirmedSelection(reply, target.client, id)) {
+    throw new Error("Missing Rex app acknowledgement.");
+  }
 }

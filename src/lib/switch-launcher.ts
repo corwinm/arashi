@@ -1,3 +1,4 @@
+import { checkSeshBackend, launchSeshRex, listRexPaths } from "./sesh-rex.ts";
 import {
   launchRexSession,
   preflightRexSession,
@@ -164,6 +165,12 @@ export async function launchSwitchTarget(
       runProcess,
     }));
 
+  if (preflight?.launcher === "sesh" && preflight.rexTarget)
+    return launchSeshRex(candidate, preflight.rexTarget, {
+      env: childEnv,
+      cwd: process.cwd(),
+      runProcess,
+    });
   if (preflight?.launcher === "rex") {
     if (preflight.rexTarget) {
       const ctx = { env: childEnv, cwd: process.cwd(), runProcess };
@@ -219,7 +226,7 @@ export async function launchSwitchTarget(
   if (options.sesh) {
     if (!isTmuxSession(env)) {
       throw new SwitchCommandError(
-        "--sesh requires an active tmux session (TMUX environment variable not detected).",
+        "--sesh requires an active tmux session or a live local Rex pane.",
         SwitchCommandErrorCode.SESH_REQUIRES_TMUX,
       );
     }
@@ -379,6 +386,13 @@ export function resolveLaunchPlan(
       (launcher === "iterm2" && platform !== "darwin")
     ) {
       supported = false;
+    } else if (
+      launcher === "sesh" &&
+      !isTmuxSession(env) &&
+      (env.REX_BLOCK || env.TERM_PROGRAM === "rex")
+    ) {
+      supported = false;
+      reason = "sesh cannot guarantee a Rex tab in the invoking session. Use --tab alone.";
     } else if (launcher === "rex" && !rexBlockId(env)) {
       supported = false;
       reason = "Rex tabs require a full REX_BLOCK ID. Run --tab from a live Rex pane.";
@@ -438,9 +452,12 @@ export async function preflightLaunchSwitchTarget(
   const runProcess = deps.runProcess ?? runSwitchProcess;
   let seshAvailable = false;
   if (options.sesh) {
-    if (!isTmuxSession(deps.env)) {
+    const env = stripDirectiveEnvironment(deps.env);
+    const tmux = isTmuxSession(env);
+    ensureLaunchSupported("sesh", options.disposition, env, deps.platform);
+    if (!tmux && !env.REX_BLOCK && env.TERM_PROGRAM !== "rex") {
       throw new SwitchCommandError(
-        "--sesh requires an active tmux session (TMUX environment variable not detected).",
+        "--sesh requires an active tmux session or a live local Rex pane.",
         SwitchCommandErrorCode.SESH_REQUIRES_TMUX,
       );
     }
@@ -454,6 +471,31 @@ export async function preflightLaunchSwitchTarget(
         "The `sesh` binary is required for --sesh mode. Install sesh or run `aw switch` without --sesh.",
         SwitchCommandErrorCode.SESH_NOT_FOUND,
       );
+    }
+    // tmux starts sesh in the server window environment, which can differ from ours.
+    if (!tmux) {
+      await checkSeshBackend(env);
+      const ctx = { env, cwd: process.cwd(), runProcess };
+      const version = await runProcess(["sesh", "--version"], { env, cwd: ctx.cwd });
+      const release = version.stdout.trim().match(/^sesh version v?(2\.\d+\.\d+)$/);
+      if (version.exitCode !== 0 || !release || !versionAtLeast(release[1], "2.36.0"))
+        throw new SwitchCommandError(
+          "Rex requires sesh 2.36.0 or newer in the 2.x series.",
+          SwitchCommandErrorCode.LAUNCH_FAILED,
+        );
+      const evidence = await preflightRex(
+        env,
+        deps.platform,
+        runProcess,
+        options.disposition,
+        true,
+      );
+      await listRexPaths(ctx);
+      return {
+        ...resolveLaunchPlan("sesh", options.disposition, env, deps.platform),
+        ...evidence,
+        seshAvailable: true,
+      };
     }
   }
   if (options.preferredIde && options.requirePreferredIde && options.disposition === "tab") {
@@ -621,6 +663,7 @@ async function preflightRex(
   platform: NodeJS.Platform,
   runProcess: SwitchProcessRunner,
   disposition: LaunchDisposition,
+  localOnly = false,
 ) {
   const unsupported = (message: string): never => {
     if (disposition === "tab") throwRexUnsupported(message);
@@ -661,6 +704,7 @@ async function preflightRex(
       { env, runProcess, cwd: process.cwd() },
       block,
       session?.session_id,
+      localOnly,
     ),
   };
 }
