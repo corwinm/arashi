@@ -206,7 +206,7 @@ type ConflictResolutionStrategy = "ABORT" | "REUSE_EXISTING" | "CREATE_ALTERNATE
 type HookOutcomeRecord = Awaited<
   ReturnType<typeof createCoordinatedWorktrees>
 >["hookOutcomes"][number];
-type LaunchMode = "auto" | "tmux" | "sesh" | "herdr" | "rex";
+type LaunchMode = "auto" | "tmux" | "sesh" | "herdr" | "rex" | "t3";
 type LaunchSwitchResult = Awaited<ReturnType<typeof launchSwitchTarget>>;
 type OperationSummary = Awaited<ReturnType<typeof createCoordinatedWorktrees>>;
 type RepositoryResult = OperationSummary["repositoryResults"][number];
@@ -1078,7 +1078,12 @@ export function resolveCreateDefaults(
   const shouldLaunch = options.tmux === true || resolvedLaunch !== "none";
   let launchMode: LaunchMode = AUTO_LAUNCH_MODE;
   if (options.tmux === true) launchMode = TMUX_LAUNCH_MODE;
-  else if (resolvedLaunch === "sesh" || resolvedLaunch === "herdr" || resolvedLaunch === "rex")
+  else if (
+    resolvedLaunch === "sesh" ||
+    resolvedLaunch === "herdr" ||
+    resolvedLaunch === "rex" ||
+    resolvedLaunch === "t3"
+  )
     launchMode = resolvedLaunch;
   return {
     disposition: options.tab === true ? "tab" : "window",
@@ -1137,6 +1142,7 @@ const selectPrimaryCreateResult = (
 
 const createLaunchOptions = (defaults: ResolvedCreateDefaults): LaunchSwitchOptions => ({
   disposition: defaults.disposition,
+  ...(defaults.launchMode === "t3" ? { t3App: true } : {}),
   ...(defaults.launchMode === "rex" ? { rex: true } : {}),
   ...(defaults.launchMode === HERDR_LAUNCH_MODE ? { herdr: true } : {}),
   sesh: defaults.launchMode === SESH_LAUNCH_MODE,
@@ -1366,7 +1372,7 @@ Examples:
   $ aw create feature-branch --t3 --prompt-file task.md
   $ aw create feature-branch --no-launch --no-switch --json
 
-Configured create launch values: none | auto | sesh | herdr | rex
+Configured create launch values: none | auto | sesh | herdr | rex | t3
 Precedence: --tmux/--sesh/--herdr/--rex, --tab/--launch, --no-launch, matching configured scope, then none.
 Any enabled launch implies post-create switch handling.
 By default, launch opens a new OS window or managed independent-session equivalent.
@@ -1603,6 +1609,8 @@ export async function executeCreate(
       return ERROR_EXIT_CODE;
     }
     const launchPreflight = await preflightCreateLaunch(standaloneDefaults, options, deps);
+    if (options.dryRun && standaloneDefaults.launchMode === "t3")
+      info("Post-create launch preview: T3 Code desktop");
     if (options.dryRun && standaloneDefaults.launchMode === "rex" && !options.tab)
       info("Post-create launch preview: Rex session");
     if (options.dryRun && options.tab && !options.json) {
@@ -1848,6 +1856,8 @@ export async function executeCreate(
     return ERROR_EXIT_CODE;
   }
   const launchPreflight = await preflightCreateLaunch(createDefaults, options, deps);
+  if (options.dryRun && createDefaults.launchMode === "t3")
+    info("Post-create launch preview: T3 Code desktop");
   if (options.dryRun && createDefaults.launchMode === "rex" && !options.tab)
     info("Post-create launch preview: Rex session");
   if (options.dryRun && options.tab && !options.json) {

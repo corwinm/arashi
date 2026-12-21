@@ -85,6 +85,7 @@ describe("generated config schema contracts", () => {
       "sesh",
       "herdr",
       "rex",
+      "t3",
     ]);
     expect(schema.definitions.CreateCommandDefaults?.properties).toEqual({
       launch: {
@@ -119,6 +120,7 @@ describe("generated config schema contracts", () => {
       "sesh",
       "herdr",
       "rex",
+      "t3",
     ]);
     expect(schema.definitions.SwitchCommandDefaults?.properties).toEqual({
       mode: {

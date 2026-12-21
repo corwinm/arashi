@@ -110,6 +110,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           apt_options=(
+            # fish and zsh only need Ubuntu archives, not runner vendor feeds.
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
             -o Acquire::Retries=3
             -o Acquire::http::Timeout=20
             -o Acquire::https::Timeout=20
