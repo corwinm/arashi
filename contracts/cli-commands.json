@@ -2321,6 +2321,21 @@
           "short": "-n",
           "valueShape": "boolean",
           "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "-v, --verbose",
+          "description": "Show repository evidence and individual cleanup operations",
+          "hidden": false,
+          "long": "--verbose",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": "-v",
+          "valueShape": "boolean",
+          "variadic": false
         }
       ],
       "semantics": {

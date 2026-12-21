@@ -184,6 +184,8 @@
   ["finish", "-j", "name", "static"],
   ["finish", "--dry-run", "name", "static"],
   ["finish", "-n", "name", "static"],
+  ["finish", "--verbose", "name", "static"],
+  ["finish", "-v", "name", "static"],
   ["finish", "0", "target", "none/free-text"],
   ["handoff", "--link", "name", "static"],
   ["handoff", "--link", "value", "none/free-text"],

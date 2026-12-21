@@ -135,7 +135,7 @@ describe("finish assessment with real Git repositories", () => {
     const report = await assessFinish(f.parent, f.main);
     const preview = spawnSync(
       "bun",
-      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--dry-run"],
+      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--dry-run", "-v"],
       { cwd: f.main, encoding: "utf8" },
     );
     expect(preview.stdout).toContain(
@@ -305,8 +305,37 @@ exec '${realGit}' "$@"
     expect(proc.stdout).toContain("Readiness: ready");
     expect(proc.stdout).toContain("Repositories:");
     expect(proc.stdout).toContain("Cleanup plan:");
-    expect(proc.stdout.indexOf("child: worktree_remove")).toBeLessThan(
-      proc.stdout.indexOf("main: worktree_remove"),
+    expect(proc.stdout).toContain("remove 2 worktrees, delete 2 local branches");
+    expect(proc.stdout).not.toContain("Confirmations: none");
+    expect(proc.stdout).not.toMatch(/[a-f0-9]{40}/);
+    const details = spawnSync(
+      "bun",
+      [
+        join(import.meta.dirname, "../../src/index.ts"),
+        "finish",
+        f.parent,
+        "--dry-run",
+        "--verbose",
+      ],
+      { cwd: f.main, encoding: "utf8" },
+    );
+    expect(details.stdout).toContain("Integration:");
+    const keep = spawnSync(
+      "bun",
+      [
+        join(import.meta.dirname, "../../src/index.ts"),
+        "finish",
+        f.parent,
+        "-n",
+        "--keep-branches",
+      ],
+      { cwd: f.main, encoding: "utf8" },
+    );
+    expect(keep.stdout).toContain("keep local branches");
+    expect(keep.stdout).not.toContain("delete 2");
+    expect(details.stdout.indexOf("child: worktree_remove")).toBeGreaterThanOrEqual(0);
+    expect(details.stdout.indexOf("child: worktree_remove")).toBeLessThan(
+      details.stdout.indexOf("main: worktree_remove"),
     );
     expect(() => JSON.parse(proc.stdout)).toThrow();
     expect(git(f.main, "worktree", "list", "--porcelain")).toContain(f.parent);
@@ -357,8 +386,11 @@ exec '${realGit}' "$@"
       { cwd: f.main, encoding: "utf8" },
     );
     expect(proc.status).toBe(0);
+    expect(proc.stdout).toContain("child (other)");
+    expect(proc.stdout).toContain("Warning:");
+    expect(proc.stdout.match(/Finish assessment:/g)).toHaveLength(1);
     expect(proc.stdout).toContain("Cleanup result:");
-    expect(proc.stdout).toContain("worktree_remove success");
+    expect(proc.stdout).toContain("Worktrees removed: 2");
     expect(() => JSON.parse(proc.stdout)).toThrow();
   });
 
@@ -387,7 +419,10 @@ exec '${realGit}' "$@"
       expect(proc.stdout.indexOf("Cleanup plan:")).toBeLessThan(
         proc.stdout.indexOf("Discard dirty or unpublished changes"),
       );
-      expect(proc.stdout).toContain("child: worktree_remove repos/child other");
+      expect(proc.stdout).toContain("child (other)");
+      expect(proc.stdout).toContain("confirm discard");
+      expect(proc.stdout.match(/Finish assessment:/g)).toHaveLength(1);
+      expect(proc.stdout).toContain("Nothing removed.");
       expect(git(f.main, "worktree", "list", "--porcelain")).toContain(f.parent);
       expect(git(f.child, "worktree", "list", "--porcelain")).toContain(f.nested);
     },
@@ -432,6 +467,13 @@ exec '${realGit}' "$@"
     const report = await assessFinish(f.parent, f.main);
     expect(report.readiness).toBe("blocked");
     expect(report.cleanupPlan).toBeNull();
+    const blocked = spawnSync(
+      "bun",
+      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "-n"],
+      { cwd: f.main, encoding: "utf8" },
+    );
+    expect(blocked.stdout).toContain("Cleanup blocked");
+    expect(blocked.stdout).not.toContain("Cleanup plan:");
   });
   it("never migrates configuration during preview", async () => {
     const f = await fixture();
@@ -1233,31 +1275,49 @@ exec '${realGit}' "$@"
     ).toBe(true);
     expect(git(f.main, "worktree", "list", "--porcelain")).toContain(f.parent);
   });
-  it("projects a post-remove failure after mutation without leaking hook output", async () => {
-    const f = await fixture();
-    const configuration = join(f.main, ".arashi", "config.json");
-    const data = JSON.parse(await readFile(configuration, "utf8"));
-    data.hooks = {
-      scripts: {
-        "post-remove": `node -e 'process.stderr.write("HOOK_SECRET_CANARY"); process.exit(1)'`,
-      },
-    };
-    await writeFile(configuration, JSON.stringify(data));
-    const result = spawnSync(
-      "bun",
-      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--json", "--force"],
-      { cwd: f.main, encoding: "utf8" },
-    );
-    expect(result.status).toBe(1);
-    const envelope = JSON.parse(result.stdout);
-    expect(envelope.error.code).toBe("REMOVE_FAILED");
-    expect(
-      envelope.error.details.cleanupResult.operations.some(
-        (entry: { status: string }) => entry.status === "success",
-      ),
-    ).toBe(true);
-    expect(result.stdout + result.stderr).not.toContain("HOOK_SECRET_CANARY");
-  });
+  it.each([true, false])(
+    "projects a post-remove failure after mutation without leaking hook output (json=%s)",
+    async (json) => {
+      const f = await fixture();
+      const configuration = join(f.main, ".arashi", "config.json");
+      const data = JSON.parse(await readFile(configuration, "utf8"));
+      data.hooks = {
+        scripts: {
+          "post-remove": `node -e 'process.stderr.write("HOOK_SECRET_CANARY"); process.exit(1)'`,
+        },
+      };
+      await writeFile(configuration, JSON.stringify(data));
+      const result = spawnSync(
+        "bun",
+        [
+          join(import.meta.dirname, "../../src/index.ts"),
+          "finish",
+          f.parent,
+          ...(json ? ["--json"] : []),
+          "--force",
+        ],
+        { cwd: f.main, encoding: "utf8" },
+      );
+      expect(result.status).toBe(1);
+      if (!json) {
+        expect(result.stdout).toContain("child (other)");
+        expect(result.stdout).toContain("Warning:");
+        expect(result.stdout.match(/Finish assessment:/g)).toHaveLength(1);
+        expect(result.stdout).toContain("Cleanup incomplete");
+        expect(result.stdout).toContain("Worktrees removed:");
+        expect(result.stdout + result.stderr).not.toContain("HOOK_SECRET_CANARY");
+        return;
+      }
+      const envelope = JSON.parse(result.stdout);
+      expect(envelope.error.code).toBe("REMOVE_FAILED");
+      expect(
+        envelope.error.details.cleanupResult.operations.some(
+          (entry: { status: string }) => entry.status === "success",
+        ),
+      ).toBe(true);
+      expect(result.stdout + result.stderr).not.toContain("HOOK_SECRET_CANARY");
+    },
+  );
   it.skipIf(process.platform === "win32")(
     "projects a real partial descendant removal without leaking a Git error",
     async () => {
