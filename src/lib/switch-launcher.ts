@@ -8,7 +8,7 @@ import {
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
-import { posix, resolve } from "node:path";
+import { isAbsolute, posix, resolve } from "node:path";
 import { runtime } from "./runtime.ts";
 import { SwitchCommandError, SwitchCommandErrorCode } from "../types/switch.ts";
 import { normalizeSpawnEnvironment, stripDirectiveEnvironment } from "./shell-directives.ts";
@@ -171,7 +171,9 @@ export async function launchSwitchTarget(
 
   if (preflight?.launcher === "t3") {
     const cwd = resolve(candidate.worktreePath);
-    const command = [preflight.t3Cli ?? "t3", "app", cwd];
+    if (!preflight.t3Cli || !isAbsolute(preflight.t3Cli))
+      throwLaunchFailure(cwd, ["t3", "app"], "Missing absolute T3 executable path.");
+    const command = [preflight.t3Cli, "app", cwd];
     const result = await runProcess(command, { cwd, env: childEnv });
     if (result.exitCode !== 0)
       throwLaunchFailure(cwd, command, result.stderr || "Start T3 Code and retry.");
@@ -466,13 +468,15 @@ export async function preflightLaunchSwitchTarget(
   if (options.t3App) {
     const home = deps.homeDirectory?.() ?? deps.env.HOME ?? homedir();
     const bundled = resolve(home, ".t3", "bin", deps.platform === "win32" ? "t3.exe" : "t3");
-    const t3Cli = (await isCommandAvailable("t3", {
-      ...deps,
+    // Resolve relative PATH entries before changing to the selected checkout.
+    const cwd = process.cwd();
+    const lookup = await runProcess([deps.platform === "win32" ? "where" : "which", "t3"], {
+      cwd,
       env: stripDirectiveEnvironment(deps.env),
-    }))
-      ? "t3"
-      : bundled;
-    if (t3Cli === bundled && !(await (deps.pathExists ?? bundleLauncherExists)(bundled)))
+    });
+    const match = lookup.exitCode === 0 ? lookup.stdout.split(/\r?\n/u)[0] : undefined;
+    const t3Cli = match ? resolve(cwd, match) : bundled;
+    if (!match && !(await (deps.pathExists ?? bundleLauncherExists)(bundled)))
       throwLaunchFailure(process.cwd(), ["t3", "app"], "Install T3 Code and add t3 to PATH.");
     return { ...resolveLaunchPlan("t3", options.disposition, deps.env, deps.platform), t3Cli };
   }

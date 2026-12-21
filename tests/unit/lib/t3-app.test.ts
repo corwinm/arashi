@@ -29,17 +29,25 @@ test.each([true, false])(
     const result = await launchSwitchTarget(candidate, selection({}).launch, {
       platform: "darwin",
       env: { HOME: "/home/me", ARASHI_DIRECTIVE_FILE: "secret" },
-      pathExists: async (path) => path === "/home/me/.t3/bin/t3",
+      pathExists: async (path) => path === resolve("/home/me/.t3/bin/t3"),
       runProcess: async (command, { env }) => {
         expect(env.ARASHI_DIRECTIVE_FILE).toBeUndefined();
         commands.push([...command]);
-        return { exitCode: command[0] === "which" && !available ? 1 : 0, stdout: "", stderr: "" };
+        return {
+          exitCode: command[0] === "which" && !available ? 1 : 0,
+          stdout: "relative bin/t3\n",
+          stderr: "",
+        };
       },
     });
     expect(result.mode).toBe("t3");
     expect(commands).toEqual([
       ["which", "t3"],
-      [available ? "t3" : "/home/me/.t3/bin/t3", "app", candidate.worktreePath],
+      [
+        available ? resolve("relative bin/t3") : resolve("/home/me/.t3/bin/t3"),
+        "app",
+        candidate.worktreePath,
+      ],
     ]);
   },
 );
