@@ -722,14 +722,59 @@ export function projectFinishReport(report: FinishReport): FinishReport {
 /** Render only the screened presentation report, never the assessment used by the gate. */
 const humanValue = (entry: string | number | boolean | null) =>
   entry === null ? "unknown" : String(entry);
-function renderHumanFinish(report: FinishReport): string {
+function renderHumanFinish(
+  report: FinishReport,
+  options: { verbose?: boolean; force?: boolean },
+): string {
   const lines = [
-    `Finish assessment: ${report.target}`,
-    `Readiness: ${report.readiness}`,
-    `Dry run: ${report.dryRun ? "yes" : "no"}`,
-    "Repositories:",
+    `Finish assessment: ${report.target}${report.dryRun ? " (dry run)" : ""} · Readiness: ${report.readiness}`,
   ];
+  const plan = report.cleanupPlan;
+  const discard = report.repositories.some(
+    (repo) => repo.dirty || repo.reasons.includes("DISCARD_REQUIRED"),
+  );
+  if (report.readiness === "blocked" || !plan)
+    lines.push("Cleanup blocked. Resolve the issues below and reassess.");
+  else {
+    const required = [];
+    if (report.repositories.some((repo) => !repo.base.ref)) required.push("select missing bases");
+    if (report.readiness === "unknown") required.push("verify completion");
+    if (!options.force) {
+      if (discard) required.push("confirm discard");
+      required.push("confirm removal");
+    }
+    if (required.length) lines.push("Before cleanup: " + required.join(", "));
+  }
+  if (report.blockers.length) lines.push("Blockers: " + report.blockers.join(", "));
+  if (report.confirmations.length)
+    lines.push("Already confirmed: " + report.confirmations.join(", "));
+  lines.push("Repositories:");
   for (const repo of report.repositories) {
+    if (!options.verbose) {
+      const notes = [];
+      if (!repo.base.ref) notes.push("missing base");
+      else if (repo.integration === "unknown") notes.push("integration unverified");
+      else if (repo.integration === "not-finished") notes.push("not integrated");
+      if (repo.dirty) notes.push("uncommitted changes");
+      if (repo.reasons.includes("DISCARD_REQUIRED")) notes.push("possibly unpublished work");
+      for (const code of repo.reasons) {
+        if (
+          ![
+            "BASE_OMITTED",
+            "DIRTY",
+            "DISCARD_REQUIRED",
+            "UPSTREAM_ABSENT",
+            "ANCESTRY_NOT_PROVEN",
+            "FRESH_EVIDENCE_UNAVAILABLE",
+          ].includes(code)
+        )
+          notes.push(code);
+      }
+      lines.push(
+        `  ${repo.repository} (${humanValue(repo.branch)})${notes.length ? " — " + notes.join(", ") : ""}`,
+      );
+      continue;
+    }
     lines.push(
       `  ${repo.repository} (${humanValue(repo.path)}): ${humanValue(repo.branch)} at ${humanValue(repo.head)}`,
       `    Changes: ${humanValue(repo.dirty)} (staged ${humanValue(repo.dirtyDetails?.staged ?? null)}, unstaged ${humanValue(repo.dirtyDetails?.unstaged ?? null)}, untracked ${humanValue(repo.dirtyDetails?.untracked ?? null)})`,
@@ -739,47 +784,89 @@ function renderHumanFinish(report: FinishReport): string {
       `    Reasons: ${repo.reasons.join(", ") || "none"}`,
     );
   }
-  lines.push(
-    `Nonparticipants: ${report.nonparticipants.join(", ") || "none"}`,
-    `Blockers: ${report.blockers.join(", ") || "none"}`,
-    `Warnings: ${report.warnings.join(", ") || "none"}`,
-    `Confirmations: ${report.confirmations.join(", ") || "none"}`,
-    "Cleanup plan:",
-  );
-  if (report.cleanupPlan) {
-    lines.push(`  Keep branches: ${report.cleanupPlan.keepBranches ? "yes" : "no"}`);
-    for (const operation of report.cleanupPlan.operations)
-      lines.push(
-        `  ${operation.repository}: ${operation.type} ${humanValue(operation.path)} ${humanValue(operation.branch)} (${operation.status})`,
-      );
-    lines.push("  Hooks:");
-    for (const hook of report.cleanupPlan.hooks as {
+
+  if (report.nonparticipants.length)
+    lines.push("Not participating: " + report.nonparticipants.join(", "));
+  for (const warning of report.warnings)
+    lines.push(
+      "Warning: " +
+        warning.replace(
+          "REMOTE_METADATA_REFRESH; NOT_ATOMIC; REVERTS_NOT_CHECKED",
+          "Remote metadata may refresh. Cleanup is not atomic. Reverts are not checked.",
+        ),
+    );
+  if (plan) {
+    const count = plan.operations.filter((op) => op.type === "worktree_remove").length;
+    const branches = plan.operations.length - count;
+    lines.push(
+      `Cleanup plan: remove ${count} worktree${count === 1 ? "" : "s"}, ${plan.keepBranches ? "keep local branches" : "delete " + branches + " local branch" + (branches === 1 ? "" : "es")}`,
+    );
+    if (options.verbose)
+      for (const op of plan.operations)
+        lines.push(
+          "  " + [op.repository + ":", op.type, op.path, op.branch].filter(Boolean).join(" "),
+        );
+    const groups = new Map<string, string[]>();
+    for (const hook of plan.hooks as {
       name: string;
       repository: string;
       scope: string;
       availability: string;
       reason: string | null;
-    }[])
+    }[]) {
+      const key = [hook.name, hook.scope, hook.availability, hook.reason]
+        .filter(Boolean)
+        .join(" · ");
+      const names = groups.get(key) ?? [];
+      names.push(hook.repository);
+      groups.set(key, names);
+    }
+    for (const [key, names] of groups)
       lines.push(
-        `    ${hook.repository}: ${hook.name} (${hook.scope}, ${hook.availability}, ${humanValue(hook.reason)})`,
+        `  ${key} × ${names.length}${options.verbose || names.length !== count ? " (" + names.join(", ") + ")" : ""}`,
       );
-    if (!report.cleanupPlan.hooks.length) lines.push("    none");
-  } else lines.push("  unavailable");
-  if (report.cleanupResult) {
-    const result = report.cleanupResult as {
-      operations: { repository: string; type: string; status: string; reason: string | null }[];
-      hooks: { name: string; status: string; reason: string | null }[];
-      failures: string[];
-    };
-    lines.push("Cleanup result:");
-    for (const operation of result.operations)
-      lines.push(
-        `  ${operation.repository}: ${operation.type} ${operation.status}${operation.reason ? ` (${operation.reason})` : ""}`,
-      );
-    for (const hook of result.hooks)
-      lines.push(`  Hook ${hook.name}: ${hook.status}${hook.reason ? ` (${hook.reason})` : ""}`);
-    lines.push(`  Failures: ${result.failures.join(", ") || "none"}`);
   }
+  if (!options.verbose) lines.push("Use --verbose for detailed evidence.");
+  return lines.join("\n");
+}
+
+function renderOutcome(report: FinishReport, verbose: boolean, errorCode?: string): string {
+  if (!report.cleanupResult) {
+    if (errorCode === "FINISH_INSPECTION_FAILED")
+      return "Inspection failed. Check workspace state before retrying.";
+    return errorCode === "FINISH_EVIDENCE_INVALIDATED"
+      ? "Workspace changed. Reassess before retrying."
+      : "Nothing removed.";
+  }
+  const lines = [`Cleanup result: ${report.target}`];
+  const result = report.cleanupResult as {
+    operations: { repository: string; type: string; status: string; reason: string | null }[];
+    hooks: { name: string; status: string; reason: string | null }[];
+    failures: string[];
+  };
+
+  const counts = new Map<string, number>();
+  for (const op of result.operations) {
+    if (
+      verbose ||
+      op.status !== "success" ||
+      !["worktree_remove", "branch_delete"].includes(op.type)
+    )
+      lines.push(
+        `  ${op.repository}: ${op.type} ${op.status}${op.reason ? " (" + op.reason + ")" : ""}`,
+      );
+    else {
+      const key = op.type === "worktree_remove" ? "Worktrees removed" : "Local branches deleted";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  for (const hook of result.hooks) {
+    const key = `Hook ${hook.name} ${hook.status}${hook.reason ? " (" + hook.reason + ")" : ""}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  for (const [key, count] of counts) lines.push(`  ${key}: ${count}`);
+  if (result.failures.length || errorCode)
+    lines.push("Cleanup incomplete. Check remaining worktrees and branches before retrying.");
   return lines.join("\n");
 }
 
@@ -1016,6 +1103,7 @@ export function createCommand(): Command {
   return new Command("finish")
     .description("Assess and retire one coordinated workspace")
     .argument("[target]", "Registered parent path or unique branch")
+    .option("-v, --verbose", "Show repository evidence and individual cleanup operations")
     .option("-n, --dry-run", "Assess without cleanup prompts or mutation")
     .option("-j, --json", "Emit one JSON envelope without prompts")
     .option("-f, --force", "Authorize discard and remove confirmation (not completion)")
@@ -1025,6 +1113,7 @@ export function createCommand(): Command {
       async (
         target: string | undefined,
         options: {
+          verbose?: boolean;
           dryRun?: boolean;
           json?: boolean;
           force?: boolean;
@@ -1032,6 +1121,7 @@ export function createCommand(): Command {
           hookInput?: boolean;
         },
       ) => {
+        let shown = false;
         const done = (code: number, report?: FinishReport, errorCode?: string) => {
           const visible = report && projectFinishReport(report);
           if (options.json)
@@ -1048,7 +1138,8 @@ export function createCommand(): Command {
                   ),
             );
           else if (visible) {
-            console.log(renderHumanFinish(visible));
+            if (!shown) console.log(renderHumanFinish(visible, options));
+            if (!visible.dryRun) console.log(renderOutcome(visible, !!options.verbose, errorCode));
             if (errorCode) console.error(errorCode);
           } else console.error(errorCode);
           process.exitCode = code;
@@ -1139,8 +1230,10 @@ export function createCommand(): Command {
           if (Object.keys(manualTargets).length)
             await previewFinishPlan(report, candidates[0].path, options);
           if (report.readiness === "blocked") return done(1, report, "FINISH_INELIGIBLE");
-          if (!options.json && process.stdin.isTTY)
-            console.log(renderHumanFinish(projectFinishReport(report)));
+          if (!options.json && process.stdin.isTTY) {
+            console.log(renderHumanFinish(projectFinishReport(report), options));
+            shown = true;
+          }
           if (report.readiness === "unknown") {
             if (
               options.json ||
