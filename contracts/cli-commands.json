@@ -576,7 +576,7 @@
       "options": [
         {
           "candidateKind": "choice",
-          "choices": ["auto", "herdr", "none", "rex", "sesh"],
+          "choices": ["auto", "herdr", "none", "rex", "sesh", "t3"],
           "conflicts": [],
           "deprecated": false,
           "flags": "--create-launch <mode>",
@@ -623,7 +623,7 @@
         },
         {
           "candidateKind": "choice",
-          "choices": ["auto", "cd", "herdr", "launch", "rex", "sesh"],
+          "choices": ["auto", "cd", "herdr", "launch", "rex", "sesh", "t3"],
           "conflicts": [],
           "deprecated": false,
           "flags": "--switch-mode <mode>",
@@ -4384,6 +4384,7 @@
                 "cd": "preserve-configured-or-contextual-behavior",
                 "herdr": "automatic-launch",
                 "rex": "automatic-launch",
+                "t3": "automatic-launch",
                 "launch": "preserve-configured-or-contextual-behavior",
                 "sesh": "automatic-launch"
               }
@@ -4478,6 +4479,7 @@
                 "cd": "launch",
                 "herdr": "preserve-named-launcher",
                 "rex": "preserve-named-launcher",
+                "t3": "preserve-named-launcher",
                 "launch": "launch",
                 "sesh": "preserve-named-launcher"
               }
@@ -4531,6 +4533,7 @@
                 "cd": "launch",
                 "herdr": "preserve-named-launcher",
                 "rex": "preserve-named-launcher",
+                "t3": "preserve-named-launcher",
                 "launch": "launch",
                 "sesh": "preserve-named-launcher"
               }
@@ -4573,6 +4576,7 @@
                 "cd": "preserve-configured-or-contextual-behavior",
                 "herdr": "automatic-launch",
                 "rex": "automatic-launch",
+                "t3": "automatic-launch",
                 "launch": "preserve-configured-or-contextual-behavior",
                 "sesh": "automatic-launch"
               }

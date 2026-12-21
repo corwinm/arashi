@@ -173,8 +173,8 @@ export interface Config {
 }
 
 export type LaunchMode = "auto" | "sesh" | "herdr";
-export type CreateLaunchMode = "none" | "auto" | "sesh" | "herdr" | "rex";
-export type SwitchMode = "auto" | "cd" | "launch" | "sesh" | "herdr" | "rex";
+export type CreateLaunchMode = "none" | "auto" | "sesh" | "herdr" | "rex" | "t3";
+export type SwitchMode = "auto" | "cd" | "launch" | "sesh" | "herdr" | "rex" | "t3";
 export type CreateDefaultsEditorHost = "vscode" | "cursor" | "kiro";
 
 export interface CreateCommandDefaults {
@@ -959,7 +959,8 @@ const normalizeSwitchMode = (value: unknown): SwitchMode | undefined => {
     value === "launch" ||
     value === "sesh" ||
     value === "herdr" ||
-    value === "rex"
+    value === "rex" ||
+    value === "t3"
   ) {
     return value;
   }
@@ -968,7 +969,7 @@ const normalizeSwitchMode = (value: unknown): SwitchMode | undefined => {
 };
 
 const normalizeCreateLaunchMode = (value: unknown): CreateLaunchMode | undefined => {
-  if (value === "none" || value === "rex") return value;
+  if (value === "none" || value === "rex" || value === "t3") return value;
   return normalizeLaunchMode(value);
 };
 
@@ -1027,7 +1028,7 @@ const normalizeCreateCommandDefaults = (
   const canonicalLaunch = normalizeCreateLaunchMode(rawLaunch);
   const legacyBoolean = typeof rawLaunch === "boolean" ? rawLaunch : undefined;
   if (rawLaunch !== undefined && canonicalLaunch === undefined && legacyBoolean === undefined) {
-    errors.push(`${scope}.launch: must be one of "none", "auto", "sesh", "herdr", or "rex"`);
+    errors.push(`${scope}.launch: must be one of "none", "auto", "sesh", "herdr", "rex", or "t3"`);
   }
 
   if (
@@ -1068,7 +1069,10 @@ const normalizeCreateCommandDefaults = (
   } else if (legacyLauncher !== undefined) {
     const compatible =
       (canonicalLaunch === "auto" && legacyLauncher === "auto") ||
-      ((canonicalLaunch === "sesh" || canonicalLaunch === "herdr" || canonicalLaunch === "rex") &&
+      ((canonicalLaunch === "sesh" ||
+        canonicalLaunch === "herdr" ||
+        canonicalLaunch === "rex" ||
+        canonicalLaunch === "t3") &&
         (legacyLauncher === "auto" || legacyLauncher === canonicalLaunch));
     if (!compatible) {
       const field = camelLaunchMode !== undefined ? "launchMode" : "launch_mode";
@@ -1118,7 +1122,7 @@ const normalizeSwitchCommandDefaults = (
   const mode = normalizeSwitchMode(value.mode);
   if (value.mode !== undefined && mode === undefined) {
     errors.push(
-      'defaults.switch.mode: must be one of "auto", "cd", "launch", "sesh", "herdr", or "rex"',
+      'defaults.switch.mode: must be one of "auto", "cd", "launch", "sesh", "herdr", "rex", or "t3"',
     );
   }
 

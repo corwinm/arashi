@@ -43,7 +43,7 @@ import { findConfiguredWorkspaceRoots, resolveWorkspaceContext } from "../lib/wo
 
 type LoadWorkspaceRepositoriesResult = Awaited<ReturnType<typeof loadWorkspaceRepositories>>;
 type Config = NonNullable<LoadWorkspaceRepositoriesResult["config"]>;
-type LaunchMode = "auto" | "sesh" | "herdr" | "rex";
+type LaunchMode = "auto" | "sesh" | "herdr" | "rex" | "t3";
 type SwitchBehaviorMode = "launch" | "cd" | "auto";
 type LaunchSwitchResult = Awaited<ReturnType<typeof launchSwitchTarget>>;
 type SwitchCandidateDiscoveryResult = Awaited<ReturnType<typeof discoverSwitchCandidates>>;
@@ -115,6 +115,7 @@ class LegacyCompatibilityOption extends Option {
 }
 
 interface LaunchResolution {
+  t3App?: boolean;
   disposition: LaunchDisposition;
   rex?: boolean;
   herdr?: boolean;
@@ -300,7 +301,7 @@ project/thread in your connected client. Conversation state is not transferred. 
 reconciles its saved IDs; unresolved attempts cannot be bypassed with a fresh intent. Preserve
 receipts and stale locks until owner termination and exact native evidence justify manual recovery.
 
-Configured modes: auto | cd | launch | sesh | herdr | rex
+Configured modes: auto | cd | launch | sesh | herdr | rex | t3
 Precedence: explicit launcher flags, --cd/--launch, configured mode, then automatic context detection.
 By default, launch opens a new OS window or managed independent-session equivalent.
 --tab requests a true tab or equivalent; unsupported mappings fail without opening a window.
@@ -1120,11 +1121,17 @@ export const resolveSwitchResolution = ({
     options.ignoreConfiguredLauncher === true || hasLegacyNoDefaultLaunch(options);
 
   const configLaunchMode: LaunchMode | undefined =
-    configMode === SESH_LAUNCH_MODE || configMode === HERDR_LAUNCH_MODE || configMode === "rex"
+    configMode === SESH_LAUNCH_MODE ||
+    configMode === HERDR_LAUNCH_MODE ||
+    configMode === "rex" ||
+    configMode === "t3"
       ? configMode
       : undefined;
   const configBehaviorMode: SwitchBehaviorMode | undefined =
-    configMode === SESH_LAUNCH_MODE || configMode === HERDR_LAUNCH_MODE || configMode === "rex"
+    configMode === SESH_LAUNCH_MODE ||
+    configMode === HERDR_LAUNCH_MODE ||
+    configMode === "rex" ||
+    configMode === "t3"
       ? LAUNCH_SWITCH_MODE
       : configMode;
 
@@ -1177,6 +1184,7 @@ const resolveLaunchOptions = (
     optOut: ignoreConfiguredLauncher || options.tab === true,
   });
 
+  if (resolvedLaunchMode.value === "t3") return { disposition, t3App: true, sesh: false };
   if (resolvedLaunchMode.value === "rex") return { disposition, rex: true, sesh: false };
   if (resolvedLaunchMode.value === HERDR_LAUNCH_MODE) {
     return { disposition, herdr: true, sesh: false };

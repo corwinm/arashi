@@ -21,6 +21,7 @@ type SwitchLaunchMode =
   | "tmux"
   | "herdr"
   | "rex"
+  | "t3"
   | "cmux"
   | "kitty"
   | "vscode"
@@ -35,6 +36,7 @@ export type LaunchFamily =
   | "tmux"
   | "herdr"
   | "rex"
+  | "t3"
   | "cmux"
   | "kitty"
   | "ide"
@@ -64,6 +66,7 @@ export interface LaunchPreflight extends LaunchPlan {
   autoIde?: { available: boolean; ide: SupportedIde };
   ideTarget?: { ide: SupportedIde; target: IdeLauncherTarget };
   macTarget?: MacTargetEvidence;
+  t3Cli?: string;
   rexBlock?: string;
   rexTarget?: RexTarget;
   seshAvailable?: true;
@@ -106,6 +109,7 @@ export interface LaunchSwitchOptions {
   disposition: LaunchDisposition;
   herdr?: boolean;
   sesh?: boolean;
+  t3App?: boolean;
   rex?: boolean;
   tmux?: boolean;
   preferredIde?: SupportedIde;
@@ -165,6 +169,14 @@ export async function launchSwitchTarget(
       runProcess,
     }));
 
+  if (preflight?.launcher === "t3") {
+    const cwd = resolve(candidate.worktreePath);
+    const command = [preflight.t3Cli ?? "t3", "app", cwd];
+    const result = await runProcess(command, { cwd, env: childEnv });
+    if (result.exitCode !== 0)
+      throwLaunchFailure(cwd, command, result.stderr || "Start T3 Code and retry.");
+    return { command, disposition, mode: "t3" };
+  }
   if (preflight?.launcher === "sesh" && preflight.rexTarget)
     return launchSeshRex(candidate, preflight.rexTarget, {
       env: childEnv,
@@ -422,7 +434,8 @@ export function resolveLaunchPlanForOptions(
   platform: NodeJS.Platform,
 ): LaunchPlan | null {
   let launcher: LaunchFamily;
-  if (options.rex) launcher = "rex";
+  if (options.t3App) launcher = "t3";
+  else if (options.rex) launcher = "rex";
   else if (options.tmux) launcher = "tmux";
   else if (options.sesh) launcher = "sesh";
   else if (options.herdr) launcher = "herdr";
@@ -450,6 +463,19 @@ export async function preflightLaunchSwitchTarget(
   },
 ): Promise<LaunchPreflight | null> {
   const runProcess = deps.runProcess ?? runSwitchProcess;
+  if (options.t3App) {
+    const home = deps.homeDirectory?.() ?? deps.env.HOME ?? homedir();
+    const bundled = resolve(home, ".t3", "bin", deps.platform === "win32" ? "t3.exe" : "t3");
+    const t3Cli = (await isCommandAvailable("t3", {
+      ...deps,
+      env: stripDirectiveEnvironment(deps.env),
+    }))
+      ? "t3"
+      : bundled;
+    if (t3Cli === bundled && !(await (deps.pathExists ?? bundleLauncherExists)(bundled)))
+      throwLaunchFailure(process.cwd(), ["t3", "app"], "Install T3 Code and add t3 to PATH.");
+    return { ...resolveLaunchPlan("t3", options.disposition, deps.env, deps.platform), t3Cli };
+  }
   let seshAvailable = false;
   if (options.sesh) {
     const env = stripDirectiveEnvironment(deps.env);
