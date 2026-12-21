@@ -1,3 +1,10 @@
+## [1.44.0](https://github.com/corwinm/arashi/compare/v1.43.1...v1.44.0) (2026-12-21)
+
+### Features
+
+- **finish:** summarize cleanup risks and add verbose evidence ([#235](https://github.com/corwinm/arashi/issues/235)) ([95d142d](https://github.com/corwinm/arashi/commit/95d142d48dedc623dd9cd2d507891d3d944bd179))
+- support sesh-managed Rex sessions for switch and create ([#234](https://github.com/corwinm/arashi/issues/234)) ([a62e840](https://github.com/corwinm/arashi/commit/a62e840f19be8c27a71a3939819f25490889bbe1)), closes [corwinm/arashi-arashi#400](https://github.com/corwinm/arashi-arashi/issues/400)
+
 ## [1.43.1](https://github.com/corwinm/arashi/compare/v1.43.0...v1.43.1) (2026-12-18)
 
 ### Bug Fixes
