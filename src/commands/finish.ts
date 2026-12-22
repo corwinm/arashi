@@ -108,7 +108,10 @@ export const finishHookPath = (
 const reason = (code: string) => code;
 export const validManualBaseRef = (ref: string): boolean =>
   ref.startsWith("refs/heads/") && isValidGitBranchNameLiteral(ref.slice("refs/heads/".length));
+// Carry presentation details through the screened copy without changing the JSON contract.
+const localFiles = Symbol("localFiles");
 export interface FinishRepository {
+  [localFiles]?: { ignored: boolean; untracked: boolean };
   repository: string;
   path: string | null;
   head: string | null;
@@ -412,20 +415,14 @@ export async function assessFinish(
         "--no-renames",
       );
       repo.dirty = status.length > 0;
+      const entries = status.split("\n");
+      const ignored = entries.some((line) => line.startsWith("!!"));
+      const untracked = entries.some((line) => line.startsWith("??"));
+      repo[localFiles] = { ignored, untracked };
       repo.dirtyDetails = {
-        staged: status
-          .split("\n")
-          .some(
-            (line) => line.length >= 2 && line[0] !== " " && line[0] !== "?" && line[0] !== "!",
-          ),
-        unstaged: status
-          .split("\n")
-          .some(
-            (line) => line.length >= 2 && line[1] !== " " && line[1] !== "?" && line[1] !== "!",
-          ),
-        untracked: status
-          .split("\n")
-          .some((line) => line.startsWith("??") || line.startsWith("!!")),
+        staged: entries.some((line) => line.length >= 2 && !" ?!".includes(line[0])),
+        unstaged: entries.some((line) => line.length >= 2 && !" ?!".includes(line[1])),
+        untracked: ignored || untracked,
       };
       const upstreamIdentity = await git(
         item.path,
@@ -722,6 +719,51 @@ export function projectFinishReport(report: FinishReport): FinishReport {
 /** Render only the screened presentation report, never the assessment used by the gate. */
 const humanValue = (entry: string | number | boolean | null) =>
   entry === null ? "unknown" : String(entry);
+const blockerLabels: Record<string, string> = {
+  PARTICIPANT_INACCESSIBLE: "A repository could not be accessed",
+  PARTICIPANT_INVALID: "A worktree could not be verified",
+  EXECUTABLE_FILTER_UNSAFE: "A Git filter prevents safe inspection",
+  PARENT_INVALID: "The parent worktree could not be verified",
+  REMOVE_PLAN_UNAVAILABLE: "The cleanup plan could not be verified",
+};
+
+function finishFindings(repo: FinishRepository): string[] {
+  const notes: string[] = [];
+  if (!repo.base.ref) notes.push("Missing base branch");
+  else if (repo.reasons.includes("LOCAL_BASE_INVALID")) notes.push("Invalid local base branch");
+  else if (repo.integration === "unknown") notes.push("Integration could not be verified");
+  else if (repo.integration === "not-finished") notes.push("Changes are not integrated");
+  const files = repo[localFiles];
+  if (repo.dirtyDetails?.staged || repo.dirtyDetails?.unstaged) notes.push("Uncommitted changes");
+  if (files?.untracked) notes.push("Untracked files may be removed");
+  if (files?.ignored) notes.push("Ignored files may be removed");
+  if (
+    repo.reasons.includes("UPSTREAM_UNAVAILABLE") ||
+    (repo.reasons.includes("DISCARD_REQUIRED") && !repo.upstream)
+  )
+    notes.push("Could not verify whether all commits were pushed");
+  else if (repo.reasons.includes("DISCARD_REQUIRED")) notes.push("Unpushed commits");
+  for (const code of repo.reasons) if (blockerLabels[code]) notes.push(blockerLabels[code]);
+  return notes;
+}
+
+// Assign ordinals before filtering so a subset prompt keeps the assessment labels.
+function repositoryLabels(report: FinishReport) {
+  const groups = new Map<string, FinishRepository[]>();
+  for (const repo of report.repositories) {
+    const label = displayLabel(repo.repository);
+    const group = groups.get(label) ?? [];
+    group.push(repo);
+    groups.set(label, group);
+  }
+  const labels = new Map<FinishRepository, string>();
+  for (const [label, group] of groups)
+    group.forEach((repo, index) =>
+      labels.set(repo, group.length === 1 ? label : `${label} #${index + 1}`),
+    );
+  return (repo: FinishRepository) => labels.get(repo) ?? displayLabel(repo.repository);
+}
+
 function renderHumanFinish(
   report: FinishReport,
   options: { verbose?: boolean; force?: boolean },
@@ -745,39 +787,33 @@ function renderHumanFinish(
     }
     if (required.length) lines.push("Before cleanup: " + required.join(", "));
   }
-  if (report.blockers.length) lines.push("Blockers: " + report.blockers.join(", "));
+  if (report.blockers.length) {
+    const blockers = options.verbose
+      ? report.blockers
+      : [...new Set(report.blockers)]
+          .filter((code) => !report.repositories.some((repo) => repo.reasons.includes(code)))
+          .map((code) => blockerLabels[code] ?? "Unable to verify cleanup safety");
+    if (blockers.length) lines.push("Blockers: " + blockers.join(", "));
+  }
   if (report.confirmations.length)
     lines.push("Already confirmed: " + report.confirmations.join(", "));
+  const findings = new Map<string, string[]>();
+  const labelFor = repositoryLabels(report);
   lines.push("Repositories:");
   for (const repo of report.repositories) {
     if (!options.verbose) {
-      const notes = [];
-      if (!repo.base.ref) notes.push("missing base");
-      else if (repo.integration === "unknown") notes.push("integration unverified");
-      else if (repo.integration === "not-finished") notes.push("not integrated");
-      if (repo.dirty) notes.push("uncommitted changes");
-      if (repo.reasons.includes("DISCARD_REQUIRED")) notes.push("possibly unpublished work");
-      for (const code of repo.reasons) {
-        if (
-          ![
-            "BASE_OMITTED",
-            "DIRTY",
-            "DISCARD_REQUIRED",
-            "UPSTREAM_ABSENT",
-            "ANCESTRY_NOT_PROVEN",
-            "FRESH_EVIDENCE_UNAVAILABLE",
-          ].includes(code)
-        )
-          notes.push(code);
+      const label = labelFor(repo);
+      lines.push(`  ${label} (${humanValue(repo.branch)})`);
+      for (const note of finishFindings(repo)) {
+        const affected = findings.get(note) ?? [];
+        affected.push(label);
+        findings.set(note, affected);
       }
-      lines.push(
-        `  ${repo.repository} (${humanValue(repo.branch)})${notes.length ? " — " + notes.join(", ") : ""}`,
-      );
       continue;
     }
     lines.push(
-      `  ${repo.repository} (${humanValue(repo.path)}): ${humanValue(repo.branch)} at ${humanValue(repo.head)}`,
-      `    Changes: ${humanValue(repo.dirty)} (staged ${humanValue(repo.dirtyDetails?.staged ?? null)}, unstaged ${humanValue(repo.dirtyDetails?.unstaged ?? null)}, untracked ${humanValue(repo.dirtyDetails?.untracked ?? null)})`,
+      `  ${labelFor(repo)} (${humanValue(repo.path)}): ${humanValue(repo.branch)} at ${humanValue(repo.head)}`,
+      `    Changes: ${humanValue(repo.dirty)} (staged ${humanValue(repo.dirtyDetails?.staged ?? null)}, unstaged ${humanValue(repo.dirtyDetails?.unstaged ?? null)}, untracked ${humanValue(repo[localFiles]?.untracked ?? null)}, ignored ${humanValue(repo[localFiles]?.ignored ?? null)})`,
       `    Upstream: ${humanValue(repo.upstream?.oid ?? null)} (ahead ${humanValue(repo.upstream?.ahead ?? null)}, behind ${humanValue(repo.upstream?.behind ?? null)})`,
       `    Base: ${repo.base.source}, ${repo.base.mode} ${repo.base.remote ? repo.base.remote + ":" : ""}${humanValue(repo.base.ref)} at ${humanValue(repo.base.oid)}`,
       `    Integration: ${repo.integration} (${repo.integrationEvidence.source}, fresh ${repo.integrationEvidence.fresh}, correlation ${repo.integrationEvidence.correlation})`,
@@ -785,6 +821,13 @@ function renderHumanFinish(
     );
   }
 
+  for (const [note, affected] of findings) {
+    const scope =
+      affected.length === report.repositories.length && affected.length > 1
+        ? `all ${affected.length} repositories`
+        : affected.join(", ");
+    lines.push(`${note}: ${scope}`);
+  }
   if (report.nonparticipants.length)
     lines.push("Not participating: " + report.nonparticipants.join(", "));
   for (const warning of report.warnings)
@@ -1083,10 +1126,11 @@ export async function confirmUnknownCompletion(
 ): Promise<boolean> {
   const unknown = report.repositories.filter((entry) => entry.integration === "unknown");
   if (!unknown.length) return true;
+  const labelFor = repositoryLabels(report);
   const message = unknown
     .map(
       (repo) =>
-        `${displayLabel(repo.repository)} -> ${repo.base.remote ? displayLabel(repo.base.remote) : repo.base.mode}:${repo.base.ref && displayLabel(repo.base.ref)} (${repo.reasons.join(", ") || "UNKNOWN"})`,
+        `${labelFor(repo)} -> ${repo.base.remote ? displayLabel(repo.base.remote) : repo.base.mode}:${repo.base.ref && displayLabel(repo.base.ref)} (${repo.reasons.join(", ") || "UNKNOWN"})`,
     )
     .join("; ");
   const confirmation = await ask(`Manually confirm completion for ALL: ${message}?`);
@@ -1198,17 +1242,16 @@ export function createCommand(): Command {
           if (report.readiness === "blocked") return done(1, report, "FINISH_INELIGIBLE");
           const manualTargets: Record<string, { remote: string | null; ref: string }> = {};
           if (!options.json && process.stdin.isTTY && !options.dryRun) {
+            const labelFor = repositoryLabels(report);
             for (const repo of report.repositories.filter((entry) => !entry.base.ref)) {
-              const chosen = await input(
-                `Full base ref for ${displayLabel(repo.repository)} (refs/heads/...):`,
-              );
+              const chosen = await input(`Full base ref for ${labelFor(repo)} (refs/heads/...):`);
               if (chosen.status !== "ok" || !validManualBaseRef(chosen.value))
                 return done(2, report, "CONFIRMATION_DECLINED");
               if (repo.base.mode === "local") {
                 manualTargets[repo.repository] = { ref: chosen.value, remote: null };
                 continue;
               }
-              const remote = await input(`Remote for ${displayLabel(repo.repository)}:`);
+              const remote = await input(`Remote for ${labelFor(repo)}:`);
               const source =
                 repo.path === "."
                   ? configurationRoot
@@ -1251,7 +1294,7 @@ export function createCommand(): Command {
             if (options.json || !process.stdin.isTTY)
               return done(2, report, "DISCARD_CONFIRMATION_REQUIRED");
             const consent = await confirm(
-              `Discard dirty or unpublished changes in ${discards.map((repo) => displayLabel(repo.repository)).join(", ")}?`,
+              `Discard dirty or unpublished changes in ${discards.map(repositoryLabels(report)).join(", ")}?`,
               false,
             );
             if (consent.status !== "ok" || !consent.value)

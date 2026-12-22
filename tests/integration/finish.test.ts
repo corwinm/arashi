@@ -954,6 +954,102 @@ exec '${realGit}' "$@"
     expect(proc.stdout).not.toContain("child+api");
     expect(JSON.parse(proc.stdout).data.repositories[1].repository).toBe("[redacted]");
   });
+  it("links subset warnings to distinct screened repository labels", async () => {
+    const f = await nestedFixture();
+    const path = join(f.main, ".arashi", "config.json");
+    const config = JSON.parse(await readFile(path, "utf8"));
+    config.repos = { "child+private": config.repos.child, "inner+private": config.repos.inner };
+    await writeFile(path, JSON.stringify(config));
+    await writeFile(join(f.inner, ".git", "info", "exclude"), "secret.env\n");
+    await writeFile(join(f.deepest, "secret.env"), "secret");
+    const result = spawnSync(
+      "bun",
+      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--dry-run"],
+      { cwd: f.main, encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("main (feature)");
+    expect(result.stdout).toContain("[redacted] #1 (other)");
+    expect(result.stdout).toContain("[redacted] #2 (deep)");
+    expect(result.stdout).toContain("Ignored files may be removed: [redacted] #2\n");
+    expect(result.stdout + result.stderr).not.toMatch(/private|secret.env/);
+    const report = await assessFinish(f.parent, f.main);
+    for (const repo of report.repositories)
+      repo.integration = repo.branch === "deep" ? "unknown" : "proven";
+    await confirmUnknownCompletion(report, async (message) => {
+      expect(message).toContain("[redacted] #2 ->");
+      expect(message).not.toMatch(/private|#1/);
+      return { status: "declined" };
+    });
+    if (process.platform !== "win32") {
+      const prompt = "Discard dirty or unpublished changes";
+      const proc = spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dirname, "../helpers/pty-command.mjs"),
+          f.main,
+          prompt,
+          "n",
+          "20",
+          JSON.stringify([
+            "bun",
+            join(import.meta.dirname, "../../src/index.ts"),
+            "finish",
+            f.parent,
+          ]),
+        ],
+        { encoding: "utf8", timeout: 25000 },
+      );
+      expect(proc.status, proc.stderr).toBe(2);
+      expect(proc.stdout.split(prompt)[1]).toContain("[redacted] #2");
+      expect(proc.stdout).not.toContain("+private");
+    }
+  });
+  it("groups shared warnings and distinguishes ignored, untracked and tracked work", async () => {
+    const f = await fixture(false);
+    for (const dir of [f.parent, f.nested]) {
+      git(dir, "config", "branch." + git(dir, "branch", "--show-current") + ".remote", "origin");
+      git(
+        dir,
+        "config",
+        "branch." + git(dir, "branch", "--show-current") + ".merge",
+        "refs/heads/nonexistent",
+      );
+    }
+    await writeFile(join(f.child, ".git", "info", "exclude"), "secret.env\n");
+    await writeFile(join(f.nested, "secret.env"), "secret");
+    const preview = (...flags: string[]) => {
+      const result = spawnSync(
+        "bun",
+        [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "-n", ...flags],
+        { cwd: f.main, encoding: "utf8" },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).not.toContain("secret.env");
+      return result.stdout;
+    };
+    const summary = preview();
+    expect(summary).toContain("main (feature)");
+    expect(summary).toContain("child (other)");
+    expect(summary).toContain("Missing base branch: all 2 repositories");
+    expect(summary.match(/Could not verify whether all commits were pushed/g)).toHaveLength(1);
+    expect(summary).not.toContain("UPSTREAM_UNAVAILABLE");
+    expect(summary).toContain("Ignored files may be removed: child");
+    expect(summary).not.toContain("Uncommitted changes");
+    expect(summary).not.toContain("Untracked files may be removed: child");
+    const verbose = preview("-v");
+    expect(verbose).toContain("UPSTREAM_UNAVAILABLE");
+    expect(verbose).toContain("untracked false, ignored true");
+    const child = JSON.parse(preview("-j")).data.repositories[1];
+    expect(child.reasons).toContain("UPSTREAM_UNAVAILABLE");
+    expect(child.dirtyDetails).toEqual({ staged: false, unstaged: false, untracked: true });
+    await writeFile(join(f.nested, "new.txt"), "new");
+    await writeFile(join(f.nested, "README.md"), "edited");
+    const mixed = preview();
+    expect(mixed).toContain("Uncommitted changes: child");
+    expect(mixed).toContain("Untracked files may be removed: all 2 repositories");
+    expect(mixed).toContain("Ignored files may be removed: child");
+  });
   it("requires discard consent for ignored local data and detects it as dirty", async () => {
     const f = await fixture();
     await writeFile(join(f.nested, ".gitignore"), ".env\n");
