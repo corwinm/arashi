@@ -954,6 +954,26 @@ exec '${realGit}' "$@"
     expect(proc.stdout).not.toContain("child+api");
     expect(JSON.parse(proc.stdout).data.repositories[1].repository).toBe("[redacted]");
   });
+  it("links subset warnings to distinct screened repository labels", async () => {
+    const f = await nestedFixture();
+    const path = join(f.main, ".arashi", "config.json");
+    const config = JSON.parse(await readFile(path, "utf8"));
+    config.repos = { "child+private": config.repos.child, "inner+private": config.repos.inner };
+    await writeFile(path, JSON.stringify(config));
+    await writeFile(join(f.inner, ".git", "info", "exclude"), "secret.env\n");
+    await writeFile(join(f.deepest, "secret.env"), "secret");
+    const result = spawnSync(
+      "bun",
+      [join(import.meta.dirname, "../../src/index.ts"), "finish", f.parent, "--dry-run"],
+      { cwd: f.main, encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("main (feature)");
+    expect(result.stdout).toContain("[redacted] #1 (other)");
+    expect(result.stdout).toContain("[redacted] #2 (deep)");
+    expect(result.stdout).toContain("Ignored files may be removed: [redacted] #2\n");
+    expect(result.stdout + result.stderr).not.toMatch(/private|secret.env/);
+  });
   it("groups shared warnings and distinguishes ignored, untracked and tracked work", async () => {
     const f = await fixture(false);
     for (const dir of [f.parent, f.nested]) {

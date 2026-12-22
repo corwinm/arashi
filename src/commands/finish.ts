@@ -781,13 +781,24 @@ function renderHumanFinish(
   if (report.confirmations.length)
     lines.push("Already confirmed: " + report.confirmations.join(", "));
   const findings = new Map<string, string[]>();
+  // Number only collisions in screened labels, in assessment order.
+  const totals = new Map<string, number>();
+  const seen = new Map<string, number>();
+  for (const { repository } of report.repositories)
+    totals.set(repository, (totals.get(repository) ?? 0) + 1);
   lines.push("Repositories:");
   for (const repo of report.repositories) {
     if (!options.verbose) {
-      lines.push(`  ${repo.repository} (${humanValue(repo.branch)})`);
+      let label = repo.repository;
+      if ((totals.get(label) ?? 0) > 1) {
+        const ordinal = (seen.get(label) ?? 0) + 1;
+        seen.set(label, ordinal);
+        label = `${label} #${ordinal}`;
+      }
+      lines.push(`  ${label} (${humanValue(repo.branch)})`);
       for (const note of finishFindings(repo)) {
         const affected = findings.get(note) ?? [];
-        affected.push(repo.repository);
+        affected.push(label);
         findings.set(note, affected);
       }
       continue;
