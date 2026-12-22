@@ -38,6 +38,7 @@ export type SwitchLaunchMode =
   | "tmux"
   | "herdr"
   | "rex"
+  | "t3"
   | "cmux"
   | "kitty"
   | "vscode"

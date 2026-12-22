@@ -39,7 +39,7 @@
       "type": "object"
     },
     "CreateLaunchMode": {
-      "enum": ["none", "auto", "sesh", "herdr", "rex"],
+      "enum": ["none", "auto", "sesh", "herdr", "rex", "t3"],
       "type": "string"
     },
     "EditorCommandDefaults": {
@@ -92,7 +92,7 @@
       "type": "object"
     },
     "SwitchMode": {
-      "enum": ["auto", "cd", "launch", "sesh", "herdr", "rex"],
+      "enum": ["auto", "cd", "launch", "sesh", "herdr", "rex", "t3"],
       "type": "string"
     },
     "T3Settings": {

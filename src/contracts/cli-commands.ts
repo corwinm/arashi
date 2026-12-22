@@ -272,7 +272,7 @@ export type SwitchConfiguredModeEffect =
   | "preserve-named-launcher";
 export interface SwitchOptionSemanticPolicy {
   configuredModeEffects?: Record<
-    "auto" | "cd" | "launch" | "sesh" | "herdr" | "rex",
+    "auto" | "cd" | "launch" | "sesh" | "herdr" | "rex" | "t3",
     SwitchConfiguredModeEffect
   >;
   explicitLauncher: { authoritative: true; compatible: true; noFallback: "preserved" };
@@ -460,6 +460,7 @@ const launchModeEffects: SwitchOptionSemanticPolicy["configuredModeEffects"] = {
   cd: "launch",
   herdr: "preserve-named-launcher",
   rex: "preserve-named-launcher",
+  t3: "preserve-named-launcher",
   launch: "launch",
   sesh: "preserve-named-launcher",
 };
@@ -468,6 +469,7 @@ const ignoreConfiguredLauncherModeEffects: SwitchOptionSemanticPolicy["configure
   cd: "preserve-configured-or-contextual-behavior",
   herdr: "automatic-launch",
   rex: "automatic-launch",
+  t3: "automatic-launch",
   launch: "preserve-configured-or-contextual-behavior",
   sesh: "automatic-launch",
 };
@@ -1821,8 +1823,8 @@ export function validateOptionSemanticPolicy(
       value.switch.configuredModeEffects !== undefined &&
       validateExactObject(
         value.switch.configuredModeEffects,
-        ["auto", "cd", "herdr", "launch", "rex", "sesh"],
-        ["auto", "cd", "herdr", "launch", "rex", "sesh"],
+        ["auto", "cd", "herdr", "launch", "rex", "sesh", "t3"],
+        ["auto", "cd", "herdr", "launch", "rex", "sesh", "t3"],
         `${label}.switch.configuredModeEffects`,
         errors,
       )
@@ -1833,7 +1835,7 @@ export function validateOptionSemanticPolicy(
         "preserve-configured-or-contextual-behavior",
         "preserve-named-launcher",
       ]);
-      for (const mode of ["auto", "cd", "herdr", "launch", "rex", "sesh"] as const) {
+      for (const mode of ["auto", "cd", "herdr", "launch", "rex", "sesh", "t3"] as const) {
         if (!effects.has(value.switch.configuredModeEffects[mode] as SwitchConfiguredModeEffect))
           errors.push(`${label}.switch.configuredModeEffects.${mode} has an unsupported effect`);
       }

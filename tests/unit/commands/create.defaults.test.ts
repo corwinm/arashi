@@ -78,6 +78,7 @@ describe("resolveCreateDefaults", () => {
     ["auto", "auto", true, true],
     ["sesh", "sesh", true, true],
     ["herdr", "herdr", true, true],
+    ["t3", "t3", true, true],
   ] as const)(
     "resolves configured launch %s to internal mode %s",
     (launch, launchMode, shouldLaunch, shouldSwitch) => {
