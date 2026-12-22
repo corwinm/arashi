@@ -973,6 +973,37 @@ exec '${realGit}' "$@"
     expect(result.stdout).toContain("[redacted] #2 (deep)");
     expect(result.stdout).toContain("Ignored files may be removed: [redacted] #2\n");
     expect(result.stdout + result.stderr).not.toMatch(/private|secret.env/);
+    const report = await assessFinish(f.parent, f.main);
+    for (const repo of report.repositories)
+      repo.integration = repo.branch === "deep" ? "unknown" : "proven";
+    await confirmUnknownCompletion(report, async (message) => {
+      expect(message).toContain("[redacted] #2 ->");
+      expect(message).not.toMatch(/private|#1/);
+      return { status: "declined" };
+    });
+    if (process.platform !== "win32") {
+      const prompt = "Discard dirty or unpublished changes";
+      const proc = spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dirname, "../helpers/pty-command.mjs"),
+          f.main,
+          prompt,
+          "n",
+          "20",
+          JSON.stringify([
+            "bun",
+            join(import.meta.dirname, "../../src/index.ts"),
+            "finish",
+            f.parent,
+          ]),
+        ],
+        { encoding: "utf8", timeout: 25000 },
+      );
+      expect(proc.status, proc.stderr).toBe(2);
+      expect(proc.stdout.split(prompt)[1]).toContain("[redacted] #2");
+      expect(proc.stdout).not.toContain("+private");
+    }
   });
   it("groups shared warnings and distinguishes ignored, untracked and tracked work", async () => {
     const f = await fixture(false);

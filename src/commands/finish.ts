@@ -747,6 +747,23 @@ function finishFindings(repo: FinishRepository): string[] {
   return notes;
 }
 
+// Assign ordinals before filtering so a subset prompt keeps the assessment labels.
+function repositoryLabels(report: FinishReport) {
+  const groups = new Map<string, FinishRepository[]>();
+  for (const repo of report.repositories) {
+    const label = displayLabel(repo.repository);
+    const group = groups.get(label) ?? [];
+    group.push(repo);
+    groups.set(label, group);
+  }
+  const labels = new Map<FinishRepository, string>();
+  for (const [label, group] of groups)
+    group.forEach((repo, index) =>
+      labels.set(repo, group.length === 1 ? label : `${label} #${index + 1}`),
+    );
+  return (repo: FinishRepository) => labels.get(repo) ?? displayLabel(repo.repository);
+}
+
 function renderHumanFinish(
   report: FinishReport,
   options: { verbose?: boolean; force?: boolean },
@@ -781,20 +798,11 @@ function renderHumanFinish(
   if (report.confirmations.length)
     lines.push("Already confirmed: " + report.confirmations.join(", "));
   const findings = new Map<string, string[]>();
-  // Number only collisions in screened labels, in assessment order.
-  const totals = new Map<string, number>();
-  const seen = new Map<string, number>();
-  for (const { repository } of report.repositories)
-    totals.set(repository, (totals.get(repository) ?? 0) + 1);
+  const labelFor = repositoryLabels(report);
   lines.push("Repositories:");
   for (const repo of report.repositories) {
     if (!options.verbose) {
-      let label = repo.repository;
-      if ((totals.get(label) ?? 0) > 1) {
-        const ordinal = (seen.get(label) ?? 0) + 1;
-        seen.set(label, ordinal);
-        label = `${label} #${ordinal}`;
-      }
+      const label = labelFor(repo);
       lines.push(`  ${label} (${humanValue(repo.branch)})`);
       for (const note of finishFindings(repo)) {
         const affected = findings.get(note) ?? [];
@@ -804,7 +812,7 @@ function renderHumanFinish(
       continue;
     }
     lines.push(
-      `  ${repo.repository} (${humanValue(repo.path)}): ${humanValue(repo.branch)} at ${humanValue(repo.head)}`,
+      `  ${labelFor(repo)} (${humanValue(repo.path)}): ${humanValue(repo.branch)} at ${humanValue(repo.head)}`,
       `    Changes: ${humanValue(repo.dirty)} (staged ${humanValue(repo.dirtyDetails?.staged ?? null)}, unstaged ${humanValue(repo.dirtyDetails?.unstaged ?? null)}, untracked ${humanValue(repo[localFiles]?.untracked ?? null)}, ignored ${humanValue(repo[localFiles]?.ignored ?? null)})`,
       `    Upstream: ${humanValue(repo.upstream?.oid ?? null)} (ahead ${humanValue(repo.upstream?.ahead ?? null)}, behind ${humanValue(repo.upstream?.behind ?? null)})`,
       `    Base: ${repo.base.source}, ${repo.base.mode} ${repo.base.remote ? repo.base.remote + ":" : ""}${humanValue(repo.base.ref)} at ${humanValue(repo.base.oid)}`,
@@ -1118,10 +1126,11 @@ export async function confirmUnknownCompletion(
 ): Promise<boolean> {
   const unknown = report.repositories.filter((entry) => entry.integration === "unknown");
   if (!unknown.length) return true;
+  const labelFor = repositoryLabels(report);
   const message = unknown
     .map(
       (repo) =>
-        `${displayLabel(repo.repository)} -> ${repo.base.remote ? displayLabel(repo.base.remote) : repo.base.mode}:${repo.base.ref && displayLabel(repo.base.ref)} (${repo.reasons.join(", ") || "UNKNOWN"})`,
+        `${labelFor(repo)} -> ${repo.base.remote ? displayLabel(repo.base.remote) : repo.base.mode}:${repo.base.ref && displayLabel(repo.base.ref)} (${repo.reasons.join(", ") || "UNKNOWN"})`,
     )
     .join("; ");
   const confirmation = await ask(`Manually confirm completion for ALL: ${message}?`);
@@ -1233,17 +1242,16 @@ export function createCommand(): Command {
           if (report.readiness === "blocked") return done(1, report, "FINISH_INELIGIBLE");
           const manualTargets: Record<string, { remote: string | null; ref: string }> = {};
           if (!options.json && process.stdin.isTTY && !options.dryRun) {
+            const labelFor = repositoryLabels(report);
             for (const repo of report.repositories.filter((entry) => !entry.base.ref)) {
-              const chosen = await input(
-                `Full base ref for ${displayLabel(repo.repository)} (refs/heads/...):`,
-              );
+              const chosen = await input(`Full base ref for ${labelFor(repo)} (refs/heads/...):`);
               if (chosen.status !== "ok" || !validManualBaseRef(chosen.value))
                 return done(2, report, "CONFIRMATION_DECLINED");
               if (repo.base.mode === "local") {
                 manualTargets[repo.repository] = { ref: chosen.value, remote: null };
                 continue;
               }
-              const remote = await input(`Remote for ${displayLabel(repo.repository)}:`);
+              const remote = await input(`Remote for ${labelFor(repo)}:`);
               const source =
                 repo.path === "."
                   ? configurationRoot
@@ -1286,7 +1294,7 @@ export function createCommand(): Command {
             if (options.json || !process.stdin.isTTY)
               return done(2, report, "DISCARD_CONFIRMATION_REQUIRED");
             const consent = await confirm(
-              `Discard dirty or unpublished changes in ${discards.map((repo) => displayLabel(repo.repository)).join(", ")}?`,
+              `Discard dirty or unpublished changes in ${discards.map(repositoryLabels(report)).join(", ")}?`,
               false,
             );
             if (consent.status !== "ok" || !consent.value)
