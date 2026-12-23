@@ -1223,6 +1223,58 @@ exec '${realGit}' "$@"
     expect(validManualBaseRef("refs/tags/release+candidate")).toBe(false);
     expect(validManualBaseRef("refs/heads/feature..bad")).toBe(false);
   });
+  it("protects the primary bare checkout with tracked configuration", async () => {
+    const root = await mkdtemp(join(tmpdir(), "arashi-finish-bare-"));
+    roots.push(root);
+    const bare = join(root, "repo.git");
+    git(root, "init", "--bare", "-b", "main", bare);
+    const main = join(bare, "checkout");
+    git(bare, "worktree", "add", "--orphan", "-b", "main", main);
+    await mkdir(join(main, ".arashi"));
+    await writeFile(
+      join(main, ".arashi/config.json"),
+      JSON.stringify({ version: "1.0.0", reposDir: "repos", baseBranch: "main", repos: {} }),
+    );
+    git(main, "add", ".");
+    git(
+      main,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "config",
+    );
+    const feature = join(main, ".arashi/worktrees/checkout/feature");
+    git(main, "worktree", "add", "-b", "feature", feature);
+    const modulePath = join(import.meta.dirname, "../../src/commands/finish.ts");
+    const script = `process.stdin.isTTY = true; const { createCommand } = await import(${JSON.stringify(modulePath)}); await createCommand().parseAsync(['-n'], { from: 'user' });`;
+    const policy = join(root, "gitconfig");
+    await writeFile(policy, "[safe]\n bareRepository = explicit\n");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: policy };
+    const human = spawnSync("bun", ["-e", script], { cwd: feature, env, encoding: "utf8" });
+    expect(human.status).toBe(0);
+    expect(human.stdout).toContain("Finish assessment: feature");
+    const preview = (cwd: string, target: string) =>
+      spawnSync(
+        "bun",
+        [join(import.meta.dirname, "../../src/index.ts"), "finish", "-n", target, "-j"],
+        { cwd, env, encoding: "utf8" },
+      );
+    for (const cwd of [main, feature]) {
+      const result = preview(cwd, "feature");
+      expect(result.status, result.stdout).toBe(0);
+      expect(JSON.parse(result.stdout).data.repositories[0].branch).toBe("feature");
+      expect(preview(cwd, main).stdout).toContain("TARGET_NOT_FOUND");
+    }
+    git(main, "worktree", "add", "-b", "sibling", join(root, "sibling"));
+    await expect(discoverFinishRoot(feature)).rejects.toThrow("AMBIGUOUS_FINISH_ROOT");
+    const ambiguous = preview(feature, "feature");
+    expect(ambiguous.status).toBe(1);
+    expect(ambiguous.stdout).toContain("FINISH_INSPECTION_FAILED");
+  });
+
   it("discovers a configured bare common directory from a linked parent", async () => {
     const root = await mkdtemp(join(tmpdir(), "arashi-finish-bare-"));
     roots.push(root);
