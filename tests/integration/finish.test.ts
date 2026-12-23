@@ -1250,14 +1250,17 @@ exec '${realGit}' "$@"
     git(main, "worktree", "add", "-b", "feature", feature);
     const modulePath = join(import.meta.dirname, "../../src/commands/finish.ts");
     const script = `process.stdin.isTTY = true; const { createCommand } = await import(${JSON.stringify(modulePath)}); await createCommand().parseAsync(['-n'], { from: 'user' });`;
-    const human = spawnSync("bun", ["-e", script], { cwd: feature, encoding: "utf8" });
+    const policy = join(root, "gitconfig");
+    await writeFile(policy, "[safe]\n bareRepository = explicit\n");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: policy };
+    const human = spawnSync("bun", ["-e", script], { cwd: feature, env, encoding: "utf8" });
     expect(human.status).toBe(0);
     expect(human.stdout).toContain("Finish assessment: feature");
     const preview = (cwd: string, target: string) =>
       spawnSync(
         "bun",
         [join(import.meta.dirname, "../../src/index.ts"), "finish", "-n", target, "-j"],
-        { cwd, encoding: "utf8" },
+        { cwd, env, encoding: "utf8" },
       );
     for (const cwd of [main, feature]) {
       const result = preview(cwd, "feature");
@@ -1267,6 +1270,9 @@ exec '${realGit}' "$@"
     }
     git(main, "worktree", "add", "-b", "sibling", join(root, "sibling"));
     await expect(discoverFinishRoot(feature)).rejects.toThrow("AMBIGUOUS_FINISH_ROOT");
+    const ambiguous = preview(feature, "feature");
+    expect(ambiguous.status).toBe(1);
+    expect(ambiguous.stdout).toContain("FINISH_INSPECTION_FAILED");
   });
 
   it("discovers a configured bare common directory from a linked parent", async () => {

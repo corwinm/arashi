@@ -1096,10 +1096,12 @@ export async function discoverFinishRoot(invocation: string): Promise<string> {
     if (common) {
       const commonPath = resolve(cursor, common);
       if (await readFinishConfig(commonPath).catch(() => null)) return commonPath;
-      if ((await gitValue(commonPath, "rev-parse", "--is-bare-repository")) === "true") {
+      if (
+        (await gitValue(commonPath, "--git-dir=.", "rev-parse", "--is-bare-repository")) === "true"
+      ) {
         // Git does not designate a main checkout for a bare repository.
         // Tracked config is duplicated, so only trust a unique enclosing checkout.
-        const records = (await registered(commonPath, basename(commonPath))).filter(
+        const records = (await registered(cursor, basename(commonPath))).filter(
           (entry) => !entry.pruneReason,
         );
         const primary = records.find((entry) =>
