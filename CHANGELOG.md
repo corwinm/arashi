@@ -1,3 +1,14 @@
+## [1.45.0](https://github.com/corwinm/arashi/compare/v1.44.0...v1.45.0) (2026-12-23)
+
+### Features
+
+- support T3 Code desktop launch defaults ([#236](https://github.com/corwinm/arashi/issues/236)) ([a1f41e2](https://github.com/corwinm/arashi/commit/a1f41e2fcd59c1434f1b158b2366083c003b0523))
+
+### Bug Fixes
+
+- **deps:** update Vite to 7.3.8 ([#237](https://github.com/corwinm/arashi/issues/237)) ([668b1a6](https://github.com/corwinm/arashi/commit/668b1a603d3f5ae462f93a018ab7fa51fbb9e71c))
+- **finish:** group warnings and distinguish ignored files from edits ([#238](https://github.com/corwinm/arashi/issues/238)) ([7f673aa](https://github.com/corwinm/arashi/commit/7f673aafb066bba205cc58e6a4729cf9fe0f5e2d))
+
 ## [1.44.0](https://github.com/corwinm/arashi/compare/v1.43.1...v1.44.0) (2026-12-21)
 
 ### Features
