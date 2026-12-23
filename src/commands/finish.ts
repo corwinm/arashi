@@ -1092,21 +1092,29 @@ export async function previewFinishPlan(
 export async function discoverFinishRoot(invocation: string): Promise<string> {
   let cursor = resolve(invocation);
   while (true) {
-    try {
-      const common = await gitValue(cursor, "rev-parse", "--git-common-dir");
+    const common = await gitValue(cursor, "rev-parse", "--git-common-dir").catch(() => null);
+    if (common) {
       const commonPath = resolve(cursor, common);
-      // A bare common directory is itself the configured root; ordinary .git
-      // directories instead point to their containing checkout.
-      for (const candidate of [commonPath, resolve(commonPath, "..")]) {
-        try {
-          await readFinishConfig(candidate);
-          return candidate;
-        } catch {
-          /* check next candidate */
+      if (await readFinishConfig(commonPath).catch(() => null)) return commonPath;
+      if ((await gitValue(commonPath, "rev-parse", "--is-bare-repository")) === "true") {
+        // Git does not designate a main checkout for a bare repository.
+        // Tracked config is duplicated, so only trust a unique enclosing checkout.
+        const records = (await registered(commonPath, basename(commonPath))).filter(
+          (entry) => !entry.pruneReason,
+        );
+        const primary = records.find((entry) =>
+          records.every((other) => within(entry.path, other.path)),
+        );
+        if (primary && (await readFinishConfig(primary.path).catch(() => null)))
+          return primary.path;
+        for (const entry of records) {
+          if (await readFinishConfig(entry.path).catch(() => null))
+            throw new Error("AMBIGUOUS_FINISH_ROOT");
         }
+      } else {
+        const checkout = resolve(commonPath, "..");
+        if (await readFinishConfig(checkout).catch(() => null)) return checkout;
       }
-    } catch {
-      /* try the enclosing directory */
     }
     try {
       await readFinishConfig(cursor);
