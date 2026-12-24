@@ -1,3 +1,9 @@
+## [1.45.1](https://github.com/corwinm/arashi/compare/v1.45.0...v1.45.1) (2026-12-24)
+
+### Bug Fixes
+
+- **finish:** resolve the enclosing checkout in bare workspaces ([#239](https://github.com/corwinm/arashi/issues/239)) ([4013c39](https://github.com/corwinm/arashi/commit/4013c3907271f303e0679128bdf4b39153229c51))
+
 ## [1.45.0](https://github.com/corwinm/arashi/compare/v1.44.0...v1.45.0) (2026-12-23)
 
 ### Features
