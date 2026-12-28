@@ -1,3 +1,9 @@
+## [1.46.0](https://github.com/corwinm/arashi/compare/v1.45.1...v1.46.0) (2026-12-28)
+
+### Features
+
+- **t3:** add bundled CLI fallback, provider unavailability diagnostics, and Windows CI T3 test coverage ([#240](https://github.com/corwinm/arashi/issues/240)) ([5146b09](https://github.com/corwinm/arashi/commit/5146b098e63510682286eae6f7565cfd933a37f3)), closes [corwinm/arashi-arashi#393](https://github.com/corwinm/arashi-arashi/issues/393)
+
 ## [1.45.1](https://github.com/corwinm/arashi/compare/v1.45.0...v1.45.1) (2026-12-24)
 
 ### Bug Fixes
