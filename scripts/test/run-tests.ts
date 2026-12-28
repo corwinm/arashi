@@ -18,6 +18,22 @@ const windowsExcludedTests = new Set([
   "tests/integration/repository-management.test.ts",
   "tests/integration/setup.test.ts",
   "tests/integration/worktree-path-calculation.test.ts",
+  // POSIX-only T3 suites: shebang CLI / `which` / `mkfifo` / `node-pty` / POSIX mode or SIGKILL assertions.
+  "tests/integration/t3-doctor.test.ts",
+  "tests/unit/switch-t3-admission-matrix.test.ts",
+  "tests/unit/switch-t3-durability-matrix.test.ts",
+  "tests/unit/switch-t3-namespace-matrix.test.ts",
+  "tests/unit/switch-t3-posix-root-admission.test.ts",
+  "tests/unit/t3-child-environment.test.ts",
+  "tests/unit/t3-promisor-config.test.ts",
+  "tests/unit/t3-readiness-context.test.ts",
+  "tests/unit/t3-readiness-model-options.test.ts",
+  "tests/unit/t3-readiness-output.test.ts",
+  "tests/unit/t3-readiness-project.test.ts",
+  "tests/unit/t3-readiness-provider-state.test.ts",
+  "tests/unit/t3-readiness-selection.test.ts",
+  "tests/unit/t3-readiness-session.test.ts",
+  "tests/unit/t3-readiness.test.ts",
 ]);
 
 const windowsShellExecutionPatterns = [
@@ -59,11 +75,6 @@ function normalizeRelativePath(path: string): string {
 }
 
 function shouldSkipWindowsTest(relativePath: string): boolean {
-  // Dedicated T3 suites run on Linux/macOS, not Windows.
-  if (/\/(?:switch-)?t3[^/]*\.test\.ts$/u.test(relativePath)) {
-    return true;
-  }
-
   if (windowsExcludedTests.has(relativePath)) {
     return true;
   }

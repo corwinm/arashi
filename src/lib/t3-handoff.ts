@@ -89,6 +89,7 @@ export interface T3HandoffRequest {
 
 export interface T3ProcessResult {
   exitCode: number;
+  notFound?: boolean;
   stderr: string;
   stdout: string;
 }

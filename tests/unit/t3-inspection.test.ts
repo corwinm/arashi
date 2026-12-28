@@ -1,4 +1,5 @@
 import { rm, writeFile, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, test, expect, vi } from "vitest";
 import { switchFixture } from "../helpers/switch-t3-intent.ts";
 import { dispatchT3Handoff, t3ReceiptPath } from "../../src/lib/t3-handoff.ts";
@@ -11,11 +12,11 @@ afterEach(async () =>
 test("inspect only the selected intent namespace and preserve lock", async () => {
   const f = await switchFixture(roots);
   const path = f.input.workspacePath;
-  expect((await inspectHandoffs(path)).receipts).toEqual([]);
+  expect((await inspectHandoffs(path, undefined, f.dependencies)).receipts).toEqual([]);
   const result = await dispatchT3Handoff(f.input);
   const lock = (await t3ReceiptPath(path)) + ".lock";
   await writeFile(lock, "LOCK-CANARY", { mode: 0o600 });
-  const report = await inspectHandoffs(path);
+  const report = await inspectHandoffs(path, undefined, f.dependencies);
   expect(report.locked).toBe(true);
   expect(report.receipts[0]).toMatchObject({
     intent: "default",
@@ -54,12 +55,12 @@ test("standalone create uses the new checkout and personal settings without init
   const { executeCreate } = await import("../../src/commands/create.ts");
   const f = await switchFixture(roots);
   const root = f.input.workspacePath;
-  await mkdir(root + "/.worktrees");
-  await writeFile(root + "/.gitignore", ".worktrees/\n");
+  await mkdir(join(root, ".worktrees"));
+  await writeFile(join(root, ".gitignore"), ".worktrees/\n");
   const context = await resolveWorkspaceContext(root);
   if (context.mode !== "standalone") throw Error("standalone expected");
   context.config.defaults = { ...context.config.defaults, t3: { provider: "codex" } };
-  const path = root + "/.worktrees/example";
+  const path = join(root, ".worktrees", "example");
   await expect(
     executeCreate(
       "example",
@@ -93,17 +94,19 @@ test("standalone create uses the new checkout and personal settings without init
     );
   f.fail("orchestration.launchThread", "after");
   await expect(run()).rejects.toThrow();
-  await writeFile(path + "/owned", "keep");
+  await writeFile(join(path, "owned"), "keep");
   await expect(run()).rejects.toMatchObject({ code: "T3_WORKSPACE_EXISTS" });
   const count = f.commands.length;
   expect(await run(true)).toBe(0);
   await expect(run(true)).rejects.toMatchObject({ code: "T3_DUPLICATE_HANDOFF_BLOCKED" });
-  expect(await readFile(path + "/owned", "utf8")).toBe("keep");
+  expect(await readFile(join(path, "owned"), "utf8")).toBe("keep");
   expect(f.commands).toHaveLength(count);
-  expect((await inspectHandoffs(path)).receipts[0]?.phase).toBe("accepted");
+  expect((await inspectHandoffs(path, undefined, f.dependencies)).receipts[0]?.phase).toBe(
+    "accepted",
+  );
   expect(f.projects[0]?.workspaceRoot).toBe(path);
-  await expect(stat(root + "/.arashi")).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(stat(path + "/.arashi")).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(join(root, ".arashi"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(join(path, ".arashi"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 test("opener failure preserves acceptance and escapes hosted segments", async () => {
   const f = await switchFixture(roots);
@@ -129,7 +132,7 @@ test("legacy create state never permits retry or leaks bridge output", async () 
   delete saved.adapter;
   delete saved.selection;
   await f.write(saved);
-  const report = await inspectHandoffs(f.input.workspacePath);
+  const report = await inspectHandoffs(f.input.workspacePath, undefined, f.dependencies);
   expect(report.receipts[0]).toMatchObject({ phase: "legacy", action: "manual-reconciliation" });
   expect(JSON.stringify(report)).not.toContain("CANARY");
 });
@@ -138,13 +141,15 @@ test("preparing permits only the original intent, changed checkout blocks retry"
   f.fail("project.create");
   await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
   const path = f.input.workspacePath;
-  expect((await inspectHandoffs(path)).receipts[0]).toMatchObject({
+  expect((await inspectHandoffs(path, undefined, f.dependencies)).receipts[0]).toMatchObject({
     phase: "preparing",
     action: "retry-same-intent-only",
   });
   const { git } = await import("../helpers/switch-t3-intent.ts");
   await git(path, "switch", "-c", "different");
-  expect((await inspectHandoffs(path)).receipts[0]?.action).toBe("manual-reconciliation");
+  expect((await inspectHandoffs(path, undefined, f.dependencies)).receipts[0]?.action).toBe(
+    "manual-reconciliation",
+  );
 });
 
 test("a replacement standalone checkout cannot inherit a preparing receipt", async () => {
@@ -152,7 +157,7 @@ test("a replacement standalone checkout cannot inherit a preparing receipt", asy
   const f = await switchFixture(roots);
   delete f.input.switch;
   const root = f.input.workspacePath;
-  const path = f.root + "/replacement";
+  const path = join(f.root, "replacement");
   await git(root, "worktree", "add", "-b", "topic", path);
   f.input.workspacePath = path;
   f.input.branch = "topic";
@@ -169,7 +174,9 @@ test("a replacement standalone checkout cannot inherit a preparing receipt", asy
       { code: "T3_WORKSPACE_CHANGED" },
     );
   }
-  expect((await inspectHandoffs(path)).receipts[0]?.action).toBe("manual-reconciliation");
+  expect((await inspectHandoffs(path, undefined, f.dependencies)).receipts[0]?.action).toBe(
+    "manual-reconciliation",
+  );
   expect(await readFile(file)).toEqual(before);
   expect(f.commands).toHaveLength(count);
 });
@@ -179,7 +186,9 @@ test("configured create without saved identity remains unverified", async () => 
   delete f.input.switch;
   f.fail("project.create");
   await expect(dispatchT3Handoff(f.input)).rejects.toThrow();
-  expect((await inspectHandoffs(f.input.workspacePath)).receipts[0]).toMatchObject({
+  expect(
+    (await inspectHandoffs(f.input.workspacePath, undefined, f.dependencies)).receipts[0],
+  ).toMatchObject({
     checkoutMatches: null,
     action: "manual-reconciliation",
   });
@@ -192,7 +201,7 @@ test("inspection reports replaced switch checkout while admission still rejects 
   saved.selectedGitIdentity.inode = "1234567890123";
   await f.write(saved);
   const path = f.input.workspacePath;
-  const report = await inspectHandoffs(path);
+  const report = await inspectHandoffs(path, undefined, f.dependencies);
   expect(report.receipts[0]).toMatchObject({
     checkoutMatches: false,
     branchMatches: true,
@@ -202,7 +211,9 @@ test("inspection reports replaced switch checkout while admission still rejects 
   await expect(dispatchT3Handoff(f.input)).rejects.toMatchObject({ code: "T3_RECEIPT_INVALID" });
   saved.selectedGitIdentity = {};
   await f.write(saved);
-  await expect(inspectHandoffs(path)).rejects.toMatchObject({ code: "T3_RECEIPT_INVALID" });
+  await expect(inspectHandoffs(path, undefined, f.dependencies)).rejects.toMatchObject({
+    code: "T3_RECEIPT_INVALID",
+  });
 });
 
 test("fresh standalone handoff rejects a same-branch replacement after unlock", async () => {
@@ -213,8 +224,8 @@ test("fresh standalone handoff rejects a same-branch replacement after unlock", 
   const f = await switchFixture(roots);
   const root = f.input.workspacePath;
   const { mkdir } = await import("node:fs/promises");
-  await mkdir(root + "/.worktrees");
-  await writeFile(root + "/.gitignore", ".worktrees/\n");
+  await mkdir(join(root, ".worktrees"));
+  await writeFile(join(root, ".gitignore"), ".worktrees/\n");
   const context = await resolveWorkspaceContext(root);
   if (context.mode !== "standalone") throw Error("standalone expected");
   const create = standalone.createStandaloneWorktree;

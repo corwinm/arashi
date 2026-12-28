@@ -194,6 +194,12 @@ async function handoffFixture(serverVersion = "0.1.15") {
       return Response.json(await applyCommand(JSON.parse(String(init?.body))));
     }) as typeof fetch,
     launchThread: (payload) => applyCommand({ ...payload, type: "orchestration.launchThread" }),
+    ...(process.platform === "win32"
+      ? {
+          assertWindowsOwnerOnly: async () => true,
+          setWindowsOwnerOnly: async () => {},
+        }
+      : {}),
   };
   const input = {
     branch: "feature/test",
@@ -519,7 +525,7 @@ describe("native T3 receipt protection", () => {
     const fixture = await handoffFixture();
     fixture.input.dependencies.getConfig = async () => ({ ...nativeConfig(), providers: [] });
     await expect(dispatchT3Handoff(fixture.input)).rejects.toMatchObject({
-      code: "T3_PROVIDER_AMBIGUOUS",
+      code: "T3_PROVIDER_UNAVAILABLE",
       result: { status: "failed" },
     });
     expect(fixture.commands).toHaveLength(0);
@@ -553,7 +559,9 @@ describe("native T3 receipt protection", () => {
     });
     expect(syncs).toBeGreaterThan(0);
     delete fixture.input.dependencies.syncDirectory;
-    delete fixture.input.dependencies.setWindowsOwnerOnly;
+    if (process.platform === "win32")
+      fixture.input.dependencies.setWindowsOwnerOnly = async () => {};
+    else delete fixture.input.dependencies.setWindowsOwnerOnly;
     await expect(dispatchT3Handoff(fixture.input)).resolves.toMatchObject({ status: "succeeded" });
     expect(fixture.commands).toHaveLength(2);
   });

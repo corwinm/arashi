@@ -18,7 +18,7 @@ const roots: string[] = [];
 const originalCwd = process.cwd();
 let f: Awaited<ReturnType<typeof switchFixture>>;
 beforeEach(async () => {
-  f = await switchFixture(roots);
+  f = await switchFixture(roots, { realWindowsAcl: true });
   process.chdir(f.input.workspacePath);
   await mkdir(join(f.input.workspacePath, ".arashi"));
   await writeFile(

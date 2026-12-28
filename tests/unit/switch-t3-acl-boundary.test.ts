@@ -48,7 +48,7 @@ afterEach(async () => {
 test.each(["directory", "lock", "temporary"])(
   "A17 A25 simulated Windows actual ACL child $0 strips directive",
   async (kind) => {
-    const f = await switchFixture(roots);
+    const f = await switchFixture(roots, { realWindowsAcl: true });
     delete f.input.switch;
     f.dependencies.platform = "win32";
     const result = await dispatchT3Handoff(f.input);

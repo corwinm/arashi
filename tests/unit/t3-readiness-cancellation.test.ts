@@ -474,7 +474,10 @@ async function readFixture() {
     environmentId: "environment-1",
     serverVersion: "0.1.15",
     orchestrationProtocolVersion: 2,
-    platform: { os: process.platform, arch: process.arch },
+    platform: {
+      os: process.platform === "win32" ? "windows" : process.platform,
+      arch: ["arm64", "x64"].includes(process.arch) ? process.arch : "other",
+    },
     capabilities: { repositoryIdentity: true, connectionProbe: true },
   };
   const config = { environment: descriptor, auth, providers: [], settings: {} };

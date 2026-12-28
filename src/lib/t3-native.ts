@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { constants } from "node:fs";
 import {
   T3_SESSION_SCOPES,
   grantsT3Access,
@@ -6,7 +7,7 @@ import {
   t3WireTimestamp as sessionListTimestamp,
 } from "./t3-wire.ts";
 import { checkT3Read, runT3Read, t3Now, t3ReadError, type T3ReadControls } from "./t3-operation.ts";
-import { readFile, realpath } from "node:fs/promises";
+import { access, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { T3HandoffError } from "./t3-error.ts";
@@ -45,6 +46,9 @@ export interface T3NativeEnvironment {
 export interface T3NativeDependencies {
   /** Opt-in, never applied by the ordinary handoff compatibility wrapper. */
   readiness?: T3ReadControls;
+  homeDirectory?: () => string | undefined;
+  pathExists?: (path: string) => Promise<boolean>;
+  platform?: NodeJS.Platform;
   runProcess?: (
     command: readonly string[],
     options: { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal },
@@ -83,7 +87,12 @@ const runProcess: NonNullable<T3NativeDependencies["runProcess"]> = (command, op
       command.slice(1),
       { ...options, timeout: 15_000, maxBuffer: 1024 * 1024 },
       (error, stdout, stderr) => {
-        done({ exitCode: error ? -1 : 0, stdout, stderr });
+        done({
+          exitCode: error ? -1 : 0,
+          notFound: error !== null && (error as NodeJS.ErrnoException).code === "ENOENT",
+          stdout,
+          stderr,
+        });
       },
     );
   });
@@ -111,7 +120,15 @@ const runReadProcess: NonNullable<T3NativeDependencies["runProcess"]> = (command
         killSignal: "SIGKILL",
       },
       (error, stdout, stderr) => {
-        finish({ exitCode: error || options.signal?.aborted ? -1 : 0, stdout, stderr });
+        finish({
+          exitCode: error || options.signal?.aborted ? -1 : 0,
+          notFound:
+            !options.signal?.aborted &&
+            error !== null &&
+            (error as NodeJS.ErrnoException).code === "ENOENT",
+          stdout,
+          stderr,
+        });
       },
     );
     const stop = () => {
@@ -172,12 +189,19 @@ export function verifyT3Protocol(descriptor: JsonObject): void {
     fail("T3_PROTOCOL_UNSUPPORTED", protocolGuidance(descriptor.orchestrationProtocolVersion));
 }
 
+const t3HomeDirectory = (dependencies: Pick<T3NativeDependencies, "homeDirectory"> = {}): string =>
+  dependencies.homeDirectory?.()?.trim() ||
+  process.env.HOME?.trim() ||
+  process.env.USERPROFILE?.trim() ||
+  homedir();
+
 export async function discoverT3Environment(
   settings: T3Settings,
   dependencies: T3NativeDependencies = {},
 ): Promise<{ baseDir: string; origin: string }> {
   const baseDir = await realpath(
-    settings.baseDir ?? process.env.T3CODE_HOME ?? join(homedir(), ".t3"),
+    settings.baseDir ??
+      (process.env.T3CODE_HOME?.trim() || join(t3HomeDirectory(dependencies), ".t3")),
   ).catch(() =>
     fail(
       "T3_ENVIRONMENT_MISSING",
@@ -708,6 +732,7 @@ async function ownedT3SessionLifecycle<T>(
           "T3_CATALOG_UNAVAILABLE",
           "T3_CATALOG_INVALID",
           "T3_PROVIDER_AMBIGUOUS",
+          "T3_PROVIDER_UNAVAILABLE",
           "T3_MODEL_UNAVAILABLE",
           "T3_OPTIONS_UNSUPPORTED",
           "T3_EFFORT_UNSUPPORTED",
@@ -884,6 +909,42 @@ function admitT3Catalog(config: JsonObject, project?: JsonObject): void {
   }
 }
 
+const isEligibleProvider = (provider: JsonObject): boolean =>
+  provider.enabled === true &&
+  provider.installed === true &&
+  provider.availability !== "unavailable" &&
+  provider.status !== "error" &&
+  provider.status !== "disabled" &&
+  record(provider.auth).status !== "unauthenticated";
+
+function describeUnavailableProviders(
+  matches: JsonObject[],
+  subject: string,
+  suggestion: string,
+): string {
+  const unauthenticatedOnly =
+    matches.length > 0 &&
+    matches.every(
+      (provider) =>
+        provider.enabled === true &&
+        provider.installed === true &&
+        provider.availability !== "unavailable" &&
+        provider.status !== "error" &&
+        provider.status !== "disabled" &&
+        record(provider.auth).status === "unauthenticated",
+    );
+  if (unauthenticatedOnly)
+    return `${subject} is not authenticated. Authenticate it in T3${suggestion}.`;
+  const disabledOnly =
+    matches.length > 0 &&
+    matches.every((provider) => provider.enabled === false || provider.status === "disabled");
+  if (disabledOnly) return `${subject} is disabled. Enable and authenticate it in T3${suggestion}.`;
+  const erroredOnly =
+    matches.length > 0 && matches.every((provider) => provider.status === "error");
+  if (erroredOnly) return `${subject} is in an error state. Repair it in T3${suggestion}.`;
+  return `${subject} is unavailable. Enable, configure, and authenticate it in T3${suggestion}.`;
+}
+
 export function resolveT3Selection(
   config: JsonObject,
   settings: T3Settings,
@@ -898,41 +959,93 @@ export function resolveT3Selection(
   } = {},
 ): T3Selection {
   if (policy.readiness) admitT3Catalog(config, project);
-  const providers = records(config.providers).filter(
-    (provider) =>
-      provider.enabled === true &&
-      provider.installed === true &&
-      provider.availability !== "unavailable" &&
-      provider.status !== "error" &&
-      record(provider.auth).status !== "unauthenticated",
-  );
+  const allProviders = records(config.providers);
+  const eligibleProviders = allProviders.filter(isEligibleProvider);
   const saved = record(
     project?.defaultModelSelection ?? record(config.settings).defaultModelSelection,
   );
-  let candidates = settings.provider
-    ? providers.filter((provider) => provider.instanceId === settings.provider)
-    : providers.filter((provider) => provider.instanceId === saved.instanceId);
-  if (policy.readiness) {
-    const exact =
-      settings.provider &&
-      records(config.providers).some((p) => p.instanceId === settings.provider);
-    // A routing identity, even when rejected, never becomes a driver alias.
-    if (exact && (candidates.length !== 1 || candidates[0]!.status === "disabled"))
-      return fail("T3_PROVIDER_AMBIGUOUS", "The selected T3 provider instance is unavailable.");
-    candidates = candidates.filter((p) => p.status !== "disabled");
-    if (settings.provider && !exact && candidates.length === 0)
-      candidates = providers.filter(
-        (p) => p.driver === settings.provider && p.status !== "disabled",
-      );
-  } else if (settings.provider && candidates.length === 0)
-    candidates = providers.filter((provider) => provider.driver === settings.provider);
-  if (!settings.provider && candidates.length === 0 && !saved.instanceId)
-    candidates = policy.readiness ? providers.filter((p) => p.status !== "disabled") : providers;
-  if (candidates.length !== 1)
-    return fail(
-      "T3_PROVIDER_AMBIGUOUS",
-      "Select one available T3 provider instance with --t3-provider; configure/authenticate it in T3 first.",
+  let candidates: JsonObject[];
+  if (settings.provider) {
+    const exactMatches = allProviders.filter(
+      (provider) => provider.instanceId === settings.provider,
     );
+    if (exactMatches.length > 0) {
+      // A routing identity, even when rejected, never becomes a driver alias.
+      candidates = exactMatches.filter(isEligibleProvider);
+      if (candidates.length === 0)
+        return fail(
+          "T3_PROVIDER_UNAVAILABLE",
+          describeUnavailableProviders(exactMatches, "The selected T3 provider instance", " first"),
+        );
+      if (candidates.length > 1)
+        return fail(
+          "T3_PROVIDER_AMBIGUOUS",
+          "Multiple available T3 provider instances matched; select one specific instance ID with --t3-provider.",
+        );
+    } else {
+      const driverMatches = allProviders.filter(
+        (provider) => provider.driver === settings.provider,
+      );
+      candidates = driverMatches.filter(isEligibleProvider);
+      if (candidates.length === 0) {
+        if (driverMatches.length > 0)
+          return fail(
+            "T3_PROVIDER_UNAVAILABLE",
+            describeUnavailableProviders(
+              driverMatches,
+              "The matching T3 provider instance",
+              " first",
+            ),
+          );
+        return fail(
+          "T3_PROVIDER_UNAVAILABLE",
+          "The selected T3 provider is not configured in T3. Configure and authenticate it in T3 or choose an available provider with --t3-provider.",
+        );
+      }
+      if (candidates.length > 1)
+        return fail(
+          "T3_PROVIDER_AMBIGUOUS",
+          "Multiple available T3 provider instances match the requested driver. Select one specific instance ID with --t3-provider.",
+        );
+    }
+  } else if (typeof saved.instanceId === "string" && saved.instanceId.length > 0) {
+    const savedMatches = allProviders.filter(
+      (provider) => provider.instanceId === saved.instanceId,
+    );
+    candidates = savedMatches.filter(isEligibleProvider);
+    if (candidates.length === 0) {
+      if (savedMatches.length > 0)
+        return fail(
+          "T3_PROVIDER_UNAVAILABLE",
+          describeUnavailableProviders(
+            savedMatches,
+            "The saved T3 default provider instance",
+            " or choose another with --t3-provider",
+          ),
+        );
+      return fail(
+        "T3_PROVIDER_UNAVAILABLE",
+        "The saved T3 default provider instance is not configured in T3. Update T3 defaults or select an available provider with --t3-provider.",
+      );
+    }
+    if (candidates.length > 1)
+      return fail(
+        "T3_PROVIDER_AMBIGUOUS",
+        "Multiple available T3 provider instances matched the saved default; select one with --t3-provider.",
+      );
+  } else {
+    candidates = eligibleProviders;
+    if (candidates.length === 0)
+      return fail(
+        "T3_PROVIDER_UNAVAILABLE",
+        "No available T3 provider instance was found. Configure and authenticate a provider in T3 first.",
+      );
+    if (candidates.length > 1)
+      return fail(
+        "T3_PROVIDER_AMBIGUOUS",
+        "Multiple available T3 provider instances are configured. Select one with --t3-provider.",
+      );
+  }
   const provider = candidates[0]!;
   const instanceId = identifier(provider.instanceId);
   if (!instanceId)
@@ -1017,27 +1130,93 @@ export function resolveT3Selection(
   return { instanceId, model: model.slug as string, options };
 }
 
+const CLI_MISSING_MESSAGE =
+  "Install the matching official T3 CLI (t3) on PATH or in ~/.t3/bin, or select its installed executable with --t3-cli. The desktop alone does not expose supported headless authentication.";
+
+const parseT3CliVersion = (stdout: string): string | undefined =>
+  stdout.trim().match(/^(?:t3\s+)?v?(\d+\.\d+\.\d+)$/u)?.[1];
+
+async function bundledT3CliExists(candidate: string, platform: NodeJS.Platform): Promise<boolean> {
+  try {
+    const info = await stat(candidate);
+    if (!info.isFile()) return false;
+    if (platform !== "win32") await access(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function bundledT3CliCandidates(
+  settings: Pick<T3Settings, "baseDir"> = {},
+  dependencies: Pick<T3NativeDependencies, "homeDirectory" | "platform"> = {},
+): string[] {
+  const platform = dependencies.platform ?? process.platform;
+  const binary = platform === "win32" ? "t3.exe" : "t3";
+  const candidates: string[] = [];
+  const add = (baseDir: string | undefined) => {
+    if (!baseDir || !isAbsolute(baseDir)) return;
+    const candidate = join(baseDir, "bin", binary);
+    if (!candidates.includes(candidate)) candidates.push(candidate);
+  };
+  add(settings.baseDir ?? (process.env.T3CODE_HOME?.trim() || undefined));
+  add(join(t3HomeDirectory(dependencies), ".t3"));
+  return candidates;
+}
+
+export async function resolveT3Cli(
+  settings: Pick<T3Settings, "baseDir" | "cli">,
+  cwd: string,
+  dependencies: T3NativeDependencies = {},
+  childEnvironment: NodeJS.ProcessEnv = {},
+  options: { allowBundledFallback?: boolean; onResolvedCli?: (cli: string) => void } = {},
+): Promise<{ cli: string; version: string }> {
+  const initialCli = settings.cli ?? "t3";
+  const allowFallback = options.allowBundledFallback ?? settings.cli === undefined;
+  const execOptions = { cwd, env: nativeChildEnvironment(childEnvironment) };
+  const run = dependencies.runProcess ?? (dependencies.readiness ? runReadProcess : runProcess);
+  const probe = (executable: string) =>
+    dependencies.readiness
+      ? runT3Read(dependencies.readiness, (signal) =>
+          run([executable, "--version"], { ...execOptions, signal }),
+        )
+      : run([executable, "--version"], execOptions);
+  const initial = await probe(initialCli);
+  if (initial.exitCode === 0) {
+    const cliVersion = parseT3CliVersion(initial.stdout);
+    verifyT3Version(cliVersion);
+    return { cli: initialCli, version: cliVersion };
+  }
+  if (allowFallback && initial.notFound === true) {
+    const platform = dependencies.platform ?? process.platform;
+    const exists =
+      dependencies.pathExists ?? ((candidate: string) => bundledT3CliExists(candidate, platform));
+    for (const candidate of bundledT3CliCandidates(settings, dependencies)) {
+      if (dependencies.readiness) checkT3Read(dependencies.readiness);
+      if (await exists(candidate)) {
+        options.onResolvedCli?.(candidate);
+        const fallback = await probe(candidate);
+        if (fallback.exitCode !== 0) return fail("T3_CLI_NOT_FOUND", CLI_MISSING_MESSAGE);
+        const cliVersion = parseT3CliVersion(fallback.stdout);
+        verifyT3Version(cliVersion);
+        return { cli: candidate, version: cliVersion };
+      }
+    }
+  }
+  return fail("T3_CLI_NOT_FOUND", CLI_MISSING_MESSAGE);
+}
+
 export async function readT3CliVersion(
   cli: string,
   cwd: string,
   dependencies: T3NativeDependencies = {},
   childEnvironment: NodeJS.ProcessEnv = {},
 ): Promise<string> {
-  const options = { cwd, env: nativeChildEnvironment(childEnvironment) };
-  const run = dependencies.runProcess ?? (dependencies.readiness ? runReadProcess : runProcess);
-  const version = dependencies.readiness
-    ? await runT3Read(dependencies.readiness, (signal) =>
-        run([cli, "--version"], { ...options, signal }),
-      )
-    : await run([cli, "--version"], options);
-  if (version.exitCode !== 0)
-    return fail(
-      "T3_CLI_NOT_FOUND",
-      "Install the matching official T3 CLI (t3), or select its installed executable with --t3-cli. The desktop alone does not expose supported headless authentication.",
-    );
-  const cliVersion = version.stdout.trim().match(/^(?:t3\s+)?v?(\d+\.\d+\.\d+)$/u)?.[1];
-  verifyT3Version(cliVersion);
-  return cliVersion;
+  return (
+    await resolveT3Cli({ cli }, cwd, dependencies, childEnvironment, {
+      allowBundledFallback: false,
+    })
+  ).version;
 }
 
 export async function preflightT3Native(
@@ -1046,8 +1225,7 @@ export async function preflightT3Native(
   settings: T3Settings = {},
   dryRun = false,
 ): Promise<T3NativeEnvironment> {
-  const cli = settings.cli ?? "t3";
-  const cliVersion = await readT3CliVersion(cli, cwd, dependencies);
+  const { cli, version: cliVersion } = await resolveT3Cli(settings, cwd, dependencies);
   const discovered = await discoverT3Environment(settings, dependencies);
   const descriptor = await t3Http(
     discovered.origin,

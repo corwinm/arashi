@@ -6,8 +6,8 @@ import { constants } from "node:fs";
 import {
   discoverT3Environment,
   identifier,
-  readT3CliVersion,
   readT3Config,
+  resolveT3Cli,
   resolveT3Selection,
   type T3Selection,
   withOwnedT3Session,
@@ -71,7 +71,8 @@ export const T3_READINESS_REASONS = {
   T3_AUTH_UNSUPPORTED: "authentication_unsupported",
   T3_CATALOG_UNAVAILABLE: "catalog_unavailable",
   T3_CATALOG_INVALID: "catalog_invalid",
-  T3_PROVIDER_AMBIGUOUS: "provider_unavailable_or_ambiguous",
+  T3_PROVIDER_AMBIGUOUS: "provider_ambiguous",
+  T3_PROVIDER_UNAVAILABLE: "provider_unavailable",
   T3_MODEL_UNAVAILABLE: "model_unavailable",
   T3_OPTIONS_UNSUPPORTED: "options_unsupported",
   T3_EFFORT_UNSUPPORTED: "effort_unsupported",
@@ -809,13 +810,31 @@ async function collectPreview(
         ),
       fetch: dependencies.readiness ? dependencies.fetch : boundedReadFetch(dependencies),
     };
-    result.facts.cliVersion = await bounded(
+    const allowBundledFallback =
+      !expected &&
+      (context.settings.cli === undefined ||
+        (context.settings.cli === "t3" &&
+          (context.sources?.cli === undefined || context.sources?.cli === "builtin")));
+    const resolvedCli = await bounded(
       () =>
-        readT3CliVersion(context.settings.cli ?? "t3", context.checkout ?? options.cwd, native, {
-          T3CODE_HOME: context.settings.baseDir,
-        }),
+        resolveT3Cli(
+          context.settings,
+          context.checkout ?? options.cwd,
+          native,
+          { T3CODE_HOME: context.settings.baseDir },
+          {
+            allowBundledFallback,
+            onResolvedCli: (cli) => {
+              context.settings.cli = cli;
+              previewContexts.get(result)!.settings.cli = cli;
+            },
+          },
+        ),
       "T3_UNREACHABLE",
     );
+    context.settings.cli = resolvedCli.cli;
+    previewContexts.get(result)!.settings.cli = resolvedCli.cli;
+    result.facts.cliVersion = resolvedCli.version;
     if (expected && result.facts.cliVersion !== expected.cliVersion) fail("T3_IDENTITY_CHANGED");
     set("cli", "verified", "T3_CLI_VERIFIED");
     active = "runtime";

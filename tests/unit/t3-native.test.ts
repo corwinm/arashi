@@ -199,6 +199,7 @@ describe("official T3 discovery and auth", () => {
     const commands: string[][] = [];
     await expect(
       preflightT3Native(".", {
+        pathExists: async () => false,
         runProcess: async (command) => {
           commands.push([...command]);
           return { exitCode: -1, stderr: "SECRET", stdout: "" };
@@ -206,6 +207,136 @@ describe("official T3 discovery and auth", () => {
       }),
     ).rejects.toMatchObject({ code: "T3_CLI_NOT_FOUND" });
     expect(commands).toEqual([["t3", "--version"]]);
+  });
+  test.each(["darwin", "win32"] as const)(
+    "falls back to bundled ~/.t3/bin CLI on %s when t3 is not on PATH and pins it for sessions",
+    async (platform) => {
+      const fixture = await runtimeFixture();
+      const home = join(fixture.baseDir, "home");
+      const binary = platform === "win32" ? "t3.exe" : "t3";
+      const bundled = join(home, ".t3", "bin", binary);
+      const commands: string[][] = [];
+      const dependencies: T3NativeDependencies = {
+        homeDirectory: () => home,
+        platform,
+        pathExists: async (candidate) => candidate === bundled,
+        runProcess: async (command) => {
+          commands.push([...command]);
+          if (command[0] === "t3") return { exitCode: -1, notFound: true, stderr: "", stdout: "" };
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: command.includes("--version")
+              ? "t3 v0.1.15"
+              : JSON.stringify({ token: "SECRET", sessionId: "owned-session" }),
+          };
+        },
+        getConfig: async () => nativeConfig(),
+        fetch: (async (url) => {
+          const path = new URL(String(url)).pathname;
+          if (path.endsWith("environment"))
+            return Response.json({
+              environmentId: "environment-1",
+              serverVersion: "0.1.15",
+              orchestrationProtocolVersion: 2,
+              platform: { os: process.platform === "win32" ? "windows" : process.platform },
+            });
+          if (path.endsWith("session"))
+            return Response.json({
+              authenticated: true,
+              sessionMethod: "bearer-access-token",
+              scopes: ["orchestration:read", "orchestration:operate"],
+            });
+          return Response.json({ projects: [], threads: [] });
+        }) as typeof fetch,
+      };
+      const env = await preflightT3Native(".", dependencies, { baseDir: fixture.baseDir });
+      expect(env.cli).toBe(bundled);
+      expect(commands[0]).toEqual(["t3", "--version"]);
+      expect(commands[1]).toEqual([bundled, "--version"]);
+      expect(commands[2]?.[0]).toBe(bundled);
+      expect(commands.at(-1)?.[0]).toBe(bundled);
+    },
+  );
+  test("prefers selected baseDir/bin/t3 before ~/.t3/bin/t3 and never falls back for explicit cli or nonzero PATH exit", async () => {
+    const fixture = await runtimeFixture();
+    const home = join(fixture.baseDir, "home");
+    const baseBundled = join(fixture.baseDir, "bin", "t3");
+    const homeBundled = join(home, ".t3", "bin", "t3");
+    const seen: string[][] = [];
+    const baseDeps = (
+      notFound: boolean | undefined,
+      exists: (path: string) => boolean,
+    ): T3NativeDependencies => ({
+      homeDirectory: () => home,
+      platform: "darwin",
+      pathExists: async (candidate) => exists(candidate),
+      runProcess: async (command) => {
+        seen.push([...command]);
+        if (command[0] === "t3")
+          return {
+            exitCode: -1,
+            ...(notFound === undefined ? {} : { notFound }),
+            stderr: "",
+            stdout: "",
+          };
+        return { exitCode: 0, stderr: "", stdout: "t3 v0.1.15" };
+      },
+      fetch: (async () =>
+        Response.json({
+          environmentId: "environment-1",
+          serverVersion: "0.1.15",
+          orchestrationProtocolVersion: 2,
+          platform: { os: process.platform === "win32" ? "windows" : process.platform },
+        })) as typeof fetch,
+    });
+    const resolved = await preflightT3Native(
+      ".",
+      baseDeps(true, (candidate) => candidate === baseBundled || candidate === homeBundled),
+      { baseDir: fixture.baseDir },
+      true,
+    );
+    expect(resolved.cli).toBe(baseBundled);
+    expect(seen).toEqual([
+      ["t3", "--version"],
+      [baseBundled, "--version"],
+    ]);
+
+    // Explicit --t3-cli / defaults.t3.cli never falls back even when value is "t3".
+    seen.length = 0;
+    await expect(
+      preflightT3Native(
+        ".",
+        baseDeps(true, () => true),
+        { baseDir: fixture.baseDir, cli: "t3" },
+        true,
+      ),
+    ).rejects.toMatchObject({ code: "T3_CLI_NOT_FOUND" });
+    expect(seen).toEqual([["t3", "--version"]]);
+
+    // A found PATH CLI that exits nonzero (not ENOENT) fails closed without falling back.
+    seen.length = 0;
+    await expect(
+      preflightT3Native(
+        ".",
+        baseDeps(false, () => true),
+        { baseDir: fixture.baseDir },
+        true,
+      ),
+    ).rejects.toMatchObject({ code: "T3_CLI_NOT_FOUND" });
+    expect(seen).toEqual([["t3", "--version"]]);
+
+    // An unclassified process failure (omitted notFound) also fails closed without falling back.
+    seen.length = 0;
+    await expect(
+      preflightT3Native(
+        ".",
+        baseDeps(undefined, () => true),
+        { baseDir: fixture.baseDir },
+        true,
+      ),
+    ).rejects.toMatchObject({ code: "T3_CLI_NOT_FOUND" });
+    expect(seen).toEqual([["t3", "--version"]]);
   });
   test("redacts raw HTTP and process failures and reports session cleanup failures", async () => {
     const request = t3Http("http://127.0.0.1:3773", "SECRET", {
@@ -367,11 +498,76 @@ describe("catalog selection and preferences", () => {
       { id: "reasoningEffort", value: "low" },
     ]);
     config.providers.push({ ...config.providers[0]!, instanceId: "codex-work" });
-    expect(() => resolveT3Selection(config, { provider: "unknown" })).toThrow();
-    expect(() => resolveT3Selection(config, {})).toThrow();
+    expect(() => resolveT3Selection(config, { provider: "unknown" })).toThrowError(
+      expect.objectContaining({ code: "T3_PROVIDER_UNAVAILABLE" }),
+    );
+    expect(() => resolveT3Selection(config, {})).toThrowError(
+      expect.objectContaining({ code: "T3_PROVIDER_AMBIGUOUS" }),
+    );
     config.providers[0]!.instanceId = "codex-home";
-    expect(() => resolveT3Selection(config, { provider: "codex" })).toThrow();
+    expect(() => resolveT3Selection(config, { provider: "codex" })).toThrowError(
+      expect.objectContaining({ code: "T3_PROVIDER_AMBIGUOUS" }),
+    );
     expect(resolveT3Selection(config, { provider: "codex-work" }).instanceId).toBe("codex-work");
+  });
+  test("distinguishes unavailable or unauthenticated providers from multi-instance ambiguity", () => {
+    const base = nativeConfig();
+    const unauth = structuredClone(base);
+    unauth.providers[0]!.auth = { status: "unauthenticated" };
+    expect(() => resolveT3Selection(unauth, { provider: "codex" })).toThrowError(
+      expect.objectContaining({
+        code: "T3_PROVIDER_UNAVAILABLE",
+        message: expect.stringMatching(/not authenticated/i),
+      }),
+    );
+
+    const disabled = structuredClone(base);
+    disabled.providers[0]!.status = "disabled";
+    expect(() => resolveT3Selection(disabled, { provider: "codex" })).toThrowError(
+      expect.objectContaining({
+        code: "T3_PROVIDER_UNAVAILABLE",
+        message: expect.stringMatching(/disabled/i),
+      }),
+    );
+
+    const errored = structuredClone(base);
+    errored.providers[0]!.status = "error";
+    expect(() => resolveT3Selection(errored, { provider: "codex" })).toThrowError(
+      expect.objectContaining({
+        code: "T3_PROVIDER_UNAVAILABLE",
+        message: expect.stringMatching(/error/i),
+      }),
+    );
+
+    const unauthDriver = structuredClone(base);
+    unauthDriver.providers[0]!.instanceId = "codex-home";
+    unauthDriver.providers[0]!.auth = { status: "unauthenticated" };
+    unauthDriver.providers.push({
+      ...structuredClone(unauthDriver.providers[0]!),
+      instanceId: "codex-work",
+    });
+    expect(() => resolveT3Selection(unauthDriver, { provider: "codex" })).toThrowError(
+      expect.objectContaining({
+        code: "T3_PROVIDER_UNAVAILABLE",
+        message: expect.stringMatching(/not authenticated/i),
+      }),
+    );
+
+    const savedUnauth = {
+      ...unauth,
+      settings: { defaultModelSelection: { instanceId: "codex", model: "catalog-default" } },
+    };
+    expect(() => resolveT3Selection(savedUnauth, {})).toThrowError(
+      expect.objectContaining({
+        code: "T3_PROVIDER_UNAVAILABLE",
+        message: expect.stringMatching(/saved.*not authenticated/i),
+      }),
+    );
+
+    const empty = { ...base, providers: [] };
+    expect(() => resolveT3Selection(empty, {})).toThrowError(
+      expect.objectContaining({ code: "T3_PROVIDER_UNAVAILABLE" }),
+    );
   });
   test("merges explicit > workspace > user per field and rejects invalid applicable preferences", async () => {
     const fixture = await runtimeFixture();

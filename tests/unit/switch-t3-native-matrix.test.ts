@@ -131,9 +131,13 @@ describe("issue392 A14 enumerated inherited catalog boundary", () => {
         effort: effort === "supported" ? "medium" : "impossible-effort",
       };
       const before = JSON.stringify({ live, project });
-      if (["ambiguous-driver", "unavailable"].includes(provider))
+      if (provider === "ambiguous-driver")
         expect(() => resolveT3Selection(live, settings, project)).toThrowError(
           expect.objectContaining({ code: "T3_PROVIDER_AMBIGUOUS" }),
+        );
+      else if (provider === "unavailable")
+        expect(() => resolveT3Selection(live, settings, project)).toThrowError(
+          expect.objectContaining({ code: "T3_PROVIDER_UNAVAILABLE" }),
         );
       else if (model === "unsupported")
         expect(() => resolveT3Selection(live, settings, project)).toThrowError(

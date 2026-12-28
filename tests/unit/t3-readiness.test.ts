@@ -1024,4 +1024,92 @@ describe("D1 bounded preview A06–A09", () => {
     expect(r.exitCode).toBe(1);
     expect(JSON.stringify(r)).not.toContain("CANARY");
   });
+  test("falls back to bundled CLI in builtin readiness preview, preserves builtin provenance, and pins it for recheck", async () => {
+    const f = await fixture();
+    const { collectT3ReadinessOutcome, collectT3ReadinessPreview, recheckT3ReadinessPreview } =
+      await import("../../src/lib/t3-readiness.ts");
+    const { formatT3ReadinessOutput } = await import("../../src/lib/t3-readiness-output.ts");
+    const bundled = join(f.home, ".t3", "bin", "t3");
+    const seen: string[][] = [];
+    const deps = {
+      homeDirectory: () => f.home,
+      platform: "darwin" as const,
+      pathExists: async (candidate: string) => candidate === bundled,
+      runProcess: async (command: readonly string[]) => {
+        seen.push([...command]);
+        if (command[0] === "t3") return { exitCode: -1, notFound: true, stderr: "", stdout: "" };
+        return { exitCode: 0, stderr: "", stdout: "t3 v0.1.15" };
+      },
+      fetch: (async () => Response.json(descriptor())) as typeof fetch,
+    };
+    const previewResult = await collectT3ReadinessPreview(
+      { cwd: f.repo, explicitSettings: { baseDir: f.baseDir } },
+      deps,
+    );
+    expect(previewResult.readiness).toBe("preview_passed");
+    expect(seen).toEqual([
+      ["t3", "--version"],
+      [bundled, "--version"],
+    ]);
+    // Recheck pins the exact resolved bundled CLI without falling back or probing PATH again.
+    seen.length = 0;
+    await recheckT3ReadinessPreview(previewResult, { authenticated: true }, deps);
+    expect(seen).toEqual([[bundled, "--version"]]);
+
+    seen.length = 0;
+    const outcome = await collectT3ReadinessOutcome(
+      { cwd: f.repo, explicitSettings: { baseDir: f.baseDir } },
+      deps,
+    );
+    expect(outcome.readiness).toBe("preview_passed");
+    const formatted = formatT3ReadinessOutput(outcome, true);
+    expect(formatted.exitCode).toBe(0);
+    expect(formatted.data.settings.cli).toBe(bundled);
+    expect(formatted.data.sources.cli).toBe("builtin");
+  });
+  test("preserves resolved bundled CLI provenance when bundled CLI reports an unsupported version", async () => {
+    const f = await fixture();
+    const { collectT3ReadinessOutcome } = await import("../../src/lib/t3-readiness.ts");
+    const { formatT3ReadinessOutput } = await import("../../src/lib/t3-readiness-output.ts");
+    const bundled = join(f.home, ".t3", "bin", "t3");
+    const outcome = await collectT3ReadinessOutcome(
+      { cwd: f.repo, explicitSettings: { baseDir: f.baseDir } },
+      {
+        homeDirectory: () => f.home,
+        platform: "darwin",
+        pathExists: async (candidate) => candidate === bundled,
+        runProcess: async (command) =>
+          command[0] === "t3"
+            ? { exitCode: -1, notFound: true, stderr: "", stdout: "" }
+            : { exitCode: 0, stderr: "", stdout: "t3 v0.1.14" },
+      },
+    );
+    expect(outcome.readiness).toBe("blocked");
+    expect(outcome.findings[0]?.code).toBe("T3_VERSION_UNSUPPORTED");
+    const formatted = formatT3ReadinessOutput(outcome, true);
+    expect(formatted.exitCode).toBe(1);
+    expect(formatted.data.settings.cli).toBe(bundled);
+    expect(formatted.data.sources.cli).toBe("builtin");
+  });
+  test("explicit --t3-cli t3 does not fall back to bundled CLI in readiness preview", async () => {
+    const f = await fixture();
+    const { collectT3ReadinessOutcome } = await import("../../src/lib/t3-readiness.ts");
+    const bundled = join(f.home, ".t3", "bin", "t3");
+    const seen: string[][] = [];
+    const outcome = await collectT3ReadinessOutcome(
+      { cwd: f.repo, explicitSettings: { baseDir: f.baseDir, cli: "t3" } },
+      {
+        homeDirectory: () => f.home,
+        platform: "darwin",
+        pathExists: async (candidate) => candidate === bundled,
+        runProcess: async (command) => {
+          seen.push([...command]);
+          return { exitCode: -1, notFound: true, stderr: "", stdout: "" };
+        },
+      },
+    );
+    expect(outcome.readiness).toBe("blocked");
+    expect(outcome.findings[0]?.code).toBe("T3_CLI_NOT_FOUND");
+    expect(seen).toEqual([["t3", "--version"]]);
+  });
 });
