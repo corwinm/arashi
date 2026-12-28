@@ -7,6 +7,7 @@ import {
   discoverT3Environment,
   preflightT3Native,
   readT3Config,
+  resolveT3Cli,
   resolveT3Selection,
   t3Http,
   verifyT3Protocol,
@@ -368,6 +369,44 @@ describe("official T3 discovery and auth", () => {
       }
     },
   );
+  test("reports cancellation instead of missing CLI if aborted during the last candidate existence check", async () => {
+    const controller = new AbortController();
+    await expect(
+      resolveT3Cli(
+        {},
+        ".",
+        {
+          homeDirectory: () => "/home/me",
+          platform: "darwin",
+          pathExists: async () => {
+            controller.abort();
+            return false;
+          },
+          runProcess: async () => ({ exitCode: -1, notFound: true, stderr: "", stdout: "" }),
+        },
+        {},
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ code: "T3_UNREACHABLE" });
+  });
+  test("does not fall back to bundled CLI when execFile fails with ENOENT due to a missing cwd", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "arashi-t3-missing-cwd-")));
+    roots.push(root);
+    const missingCwd = join(root, "does-not-exist");
+    const pathExists = vi.fn(async () => true);
+    await expect(
+      resolveT3Cli(
+        {},
+        missingCwd,
+        {
+          homeDirectory: () => root,
+          pathExists,
+        },
+        {},
+      ),
+    ).rejects.toMatchObject({ code: "T3_CLI_NOT_FOUND" });
+    expect(pathExists).not.toHaveBeenCalled();
+  });
   test("redacts raw HTTP and process failures and reports session cleanup failures", async () => {
     const request = t3Http("http://127.0.0.1:3773", "SECRET", {
       fetch: (async () => Response.json({ secret: "SECRET" }, { status: 403 })) as typeof fetch,

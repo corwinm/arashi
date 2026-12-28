@@ -80,6 +80,12 @@ export const nativeChildEnvironment = (
   return environment;
 };
 
+const directoryExists = (path: string): Promise<boolean> =>
+  stat(path).then(
+    (info) => info.isDirectory(),
+    () => false,
+  );
+
 const runProcess: NonNullable<T3NativeDependencies["runProcess"]> = (command, options) =>
   new Promise((done) => {
     execFile(
@@ -87,9 +93,15 @@ const runProcess: NonNullable<T3NativeDependencies["runProcess"]> = (command, op
       command.slice(1),
       { ...options, timeout: 15_000, maxBuffer: 1024 * 1024 },
       (error, stdout, stderr) => {
+        if (error !== null && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          void directoryExists(options.cwd).then((cwdExists) =>
+            done({ exitCode: -1, notFound: cwdExists, stdout, stderr }),
+          );
+          return;
+        }
         done({
           exitCode: error ? -1 : 0,
-          notFound: error !== null && (error as NodeJS.ErrnoException).code === "ENOENT",
+          notFound: false,
           stdout,
           stderr,
         });
@@ -120,12 +132,19 @@ const runReadProcess: NonNullable<T3NativeDependencies["runProcess"]> = (command
         killSignal: "SIGKILL",
       },
       (error, stdout, stderr) => {
+        if (
+          !options.signal?.aborted &&
+          error !== null &&
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+        ) {
+          void directoryExists(options.cwd).then((cwdExists) =>
+            finish({ exitCode: -1, notFound: cwdExists, stdout, stderr }),
+          );
+          return;
+        }
         finish({
           exitCode: error || options.signal?.aborted ? -1 : 0,
-          notFound:
-            !options.signal?.aborted &&
-            error !== null &&
-            (error as NodeJS.ErrnoException).code === "ENOENT",
+          notFound: false,
           stdout,
           stderr,
         });
@@ -1214,8 +1233,9 @@ export async function resolveT3Cli(
       dependencies.pathExists ?? ((candidate: string) => bundledT3CliExists(candidate, platform));
     for (const candidate of bundledT3CliCandidates(settings, dependencies)) {
       ensureActive();
-      if (await exists(candidate)) {
-        ensureActive();
+      const found = await exists(candidate);
+      ensureActive();
+      if (found) {
         options.onResolvedCli?.(candidate);
         const fallback = await probe(candidate);
         ensureActive();
