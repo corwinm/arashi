@@ -189,10 +189,13 @@ export function verifyT3Protocol(descriptor: JsonObject): void {
     fail("T3_PROTOCOL_UNSUPPORTED", protocolGuidance(descriptor.orchestrationProtocolVersion));
 }
 
+const nonBlankPath = (value: string | undefined): string | undefined =>
+  value && value.trim().length > 0 ? value : undefined;
+
 const t3HomeDirectory = (dependencies: Pick<T3NativeDependencies, "homeDirectory"> = {}): string =>
-  dependencies.homeDirectory?.()?.trim() ||
-  process.env.HOME?.trim() ||
-  process.env.USERPROFILE?.trim() ||
+  nonBlankPath(dependencies.homeDirectory?.()) ??
+  nonBlankPath(process.env.HOME) ??
+  nonBlankPath(process.env.USERPROFILE) ??
   homedir();
 
 export async function discoverT3Environment(
@@ -201,7 +204,8 @@ export async function discoverT3Environment(
 ): Promise<{ baseDir: string; origin: string }> {
   const baseDir = await realpath(
     settings.baseDir ??
-      (process.env.T3CODE_HOME?.trim() || join(t3HomeDirectory(dependencies), ".t3")),
+      nonBlankPath(process.env.T3CODE_HOME) ??
+      join(t3HomeDirectory(dependencies), ".t3"),
   ).catch(() =>
     fail(
       "T3_ENVIRONMENT_MISSING",
@@ -1159,7 +1163,7 @@ export function bundledT3CliCandidates(
     const candidate = join(baseDir, "bin", binary);
     if (!candidates.includes(candidate)) candidates.push(candidate);
   };
-  add(settings.baseDir ?? (process.env.T3CODE_HOME?.trim() || undefined));
+  add(settings.baseDir ?? nonBlankPath(process.env.T3CODE_HOME));
   add(join(t3HomeDirectory(dependencies), ".t3"));
   return candidates;
 }
@@ -1169,19 +1173,36 @@ export async function resolveT3Cli(
   cwd: string,
   dependencies: T3NativeDependencies = {},
   childEnvironment: NodeJS.ProcessEnv = {},
-  options: { allowBundledFallback?: boolean; onResolvedCli?: (cli: string) => void } = {},
+  options: {
+    allowBundledFallback?: boolean;
+    onResolvedCli?: (cli: string) => void;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<{ cli: string; version: string }> {
   const initialCli = settings.cli ?? "t3";
   const allowFallback = options.allowBundledFallback ?? settings.cli === undefined;
   const execOptions = { cwd, env: nativeChildEnvironment(childEnvironment) };
   const run = dependencies.runProcess ?? (dependencies.readiness ? runReadProcess : runProcess);
-  const probe = (executable: string) =>
-    dependencies.readiness
-      ? runT3Read(dependencies.readiness, (signal) =>
-          run([executable, "--version"], { ...execOptions, signal }),
-        )
-      : run([executable, "--version"], execOptions);
+  const ensureActive = () => {
+    if (dependencies.readiness) checkT3Read(dependencies.readiness);
+    if (options.signal?.aborted)
+      fail("T3_UNREACHABLE", "The T3 CLI check timed out or was cancelled.");
+  };
+  const probe = (executable: string) => {
+    ensureActive();
+    if (dependencies.readiness) {
+      const combinedSignal =
+        options.signal && dependencies.readiness.signal
+          ? AbortSignal.any([dependencies.readiness.signal, options.signal])
+          : (options.signal ?? dependencies.readiness.signal);
+      return runT3Read({ ...dependencies.readiness, signal: combinedSignal }, (signal) =>
+        run([executable, "--version"], { ...execOptions, signal }),
+      );
+    }
+    return run([executable, "--version"], { ...execOptions, signal: options.signal });
+  };
   const initial = await probe(initialCli);
+  ensureActive();
   if (initial.exitCode === 0) {
     const cliVersion = parseT3CliVersion(initial.stdout);
     verifyT3Version(cliVersion);
@@ -1192,10 +1213,12 @@ export async function resolveT3Cli(
     const exists =
       dependencies.pathExists ?? ((candidate: string) => bundledT3CliExists(candidate, platform));
     for (const candidate of bundledT3CliCandidates(settings, dependencies)) {
-      if (dependencies.readiness) checkT3Read(dependencies.readiness);
+      ensureActive();
       if (await exists(candidate)) {
+        ensureActive();
         options.onResolvedCli?.(candidate);
         const fallback = await probe(candidate);
+        ensureActive();
         if (fallback.exitCode !== 0) return fail("T3_CLI_NOT_FOUND", CLI_MISSING_MESSAGE);
         const cliVersion = parseT3CliVersion(fallback.stdout);
         verifyT3Version(cliVersion);

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  bundledT3CliCandidates,
   discoverT3Environment,
   preflightT3Native,
   readT3Config,
@@ -338,6 +339,35 @@ describe("official T3 discovery and auth", () => {
     ).rejects.toMatchObject({ code: "T3_CLI_NOT_FOUND" });
     expect(seen).toEqual([["t3", "--version"]]);
   });
+  test.skipIf(process.platform === "win32")(
+    "preserves literal trailing whitespace in T3CODE_HOME for discovery and bundled CLI candidates",
+    async () => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "arashi-t3-space-home-")));
+      roots.push(root);
+      const trimmedDir = join(root, "profile");
+      const literalDir = join(root, "profile ");
+      await mkdir(join(trimmedDir, "userdata"), { recursive: true });
+      await mkdir(join(literalDir, "userdata"), { recursive: true });
+      const runtime = { version: 1, pid: process.pid, port: 3773, origin: "http://127.0.0.1:3773" };
+      await writeFile(join(trimmedDir, "userdata", "server-runtime.json"), JSON.stringify(runtime));
+      await writeFile(join(literalDir, "userdata", "server-runtime.json"), JSON.stringify(runtime));
+      vi.stubEnv("T3CODE_HOME", literalDir);
+      vi.stubEnv("HOME", root);
+      try {
+        const discovered = await discoverT3Environment({});
+        expect(discovered.baseDir).toBe(literalDir);
+        expect(bundledT3CliCandidates({}, { platform: "darwin" })[0]).toBe(
+          join(literalDir, "bin", "t3"),
+        );
+        vi.stubEnv("T3CODE_HOME", "   ");
+        expect(bundledT3CliCandidates({}, { platform: "darwin" })).toEqual([
+          join(root, ".t3", "bin", "t3"),
+        ]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
   test("redacts raw HTTP and process failures and reports session cleanup failures", async () => {
     const request = t3Http("http://127.0.0.1:3773", "SECRET", {
       fetch: (async () => Response.json({ secret: "SECRET" }, { status: 403 })) as typeof fetch,

@@ -1,5 +1,5 @@
 import { access, chmod, readFile, writeFile } from "node:fs/promises";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { readT3Config, t3Http } from "../../src/lib/t3-native.ts";
 import { createReadinessFixture } from "../helpers/t3-readiness-fixture.ts";
 import { execFile } from "node:child_process";
@@ -1090,6 +1090,59 @@ describe("D1 bounded preview A06–A09", () => {
     expect(formatted.exitCode).toBe(1);
     expect(formatted.data.settings.cli).toBe(bundled);
     expect(formatted.data.sources.cli).toBe("builtin");
+  });
+  test("late bundled fallback completion after timeout does not mutate returned evidence or start another probe", async () => {
+    const f = await fixture();
+    const { collectT3ReadinessOutcome } = await import("../../src/lib/t3-readiness.ts");
+    const { formatT3ReadinessOutput } = await import("../../src/lib/t3-readiness-output.ts");
+    const bundled = join(f.home, ".t3", "bin", "t3");
+    const seen: string[][] = [];
+    let releasePathExists!: (found: boolean) => void;
+    const pendingExists = new Promise<boolean>((resolve) => {
+      releasePathExists = resolve;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = collectT3ReadinessOutcome(
+        {
+          cwd: f.repo,
+          context: {
+            checkout: f.repo,
+            settings: { baseDir: f.baseDir, cli: "t3" },
+            sources: { baseDir: "cli", cli: "builtin" },
+            workspaceRoot: null,
+            workspace: null,
+            roots: null,
+          },
+        },
+        {
+          homeDirectory: () => f.home,
+          platform: "darwin",
+          pathExists: (candidate) =>
+            candidate === bundled ? pendingExists : Promise.resolve(false),
+          runProcess: async (command) => {
+            seen.push([...command]);
+            if (command[0] === "t3")
+              return { exitCode: -1, notFound: true, stderr: "", stdout: "" };
+            return { exitCode: 0, stderr: "", stdout: "t3 v0.1.15" };
+          },
+        },
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      const outcome = await pending;
+      expect(outcome.readiness).toBe("blocked");
+      expect(outcome.findings[0]?.code).toBe("T3_UNREACHABLE");
+      expect(formatT3ReadinessOutput(outcome, true).data.settings.cli).toBe("t3");
+
+      releasePathExists(true);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(formatT3ReadinessOutput(outcome, true).data.settings.cli).toBe("t3");
+      expect(seen).toEqual([["t3", "--version"]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   test("explicit --t3-cli t3 does not fall back to bundled CLI in readiness preview", async () => {
     const f = await fixture();

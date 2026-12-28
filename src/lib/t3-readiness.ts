@@ -586,13 +586,20 @@ export function resolveT3ReadinessEffectiveSelection(
 function fail(code: Code): never {
   throw new T3HandoffError(code, reasons[code]);
 }
-function bounded<T>(operation: () => Promise<T>, code: Code): Promise<T> {
+function bounded<T>(operation: (signal: AbortSignal) => Promise<T>, code: Code): Promise<T> {
+  const controller = new AbortController();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new T3HandoffError(code, reasons[code])), OPERATION_MS);
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new T3HandoffError(code, reasons[code]));
+    }, OPERATION_MS);
     Promise.resolve()
-      .then(operation)
+      .then(() => operation(controller.signal))
       .then(resolve, reject)
-      .finally(() => clearTimeout(timer));
+      .finally(() => {
+        clearTimeout(timer);
+        controller.abort();
+      });
   });
 }
 async function readBoundedFile(path: string): Promise<string> {
@@ -815,8 +822,9 @@ async function collectPreview(
       (context.settings.cli === undefined ||
         (context.settings.cli === "t3" &&
           (context.sources?.cli === undefined || context.sources?.cli === "builtin")));
+    let cliSettled = false;
     const resolvedCli = await bounded(
-      () =>
+      (signal) =>
         resolveT3Cli(
           context.settings,
           context.checkout ?? options.cwd,
@@ -824,14 +832,18 @@ async function collectPreview(
           { T3CODE_HOME: context.settings.baseDir },
           {
             allowBundledFallback,
+            signal,
             onResolvedCli: (cli) => {
+              if (cliSettled || signal.aborted) return;
               context.settings.cli = cli;
               previewContexts.get(result)!.settings.cli = cli;
             },
           },
         ),
       "T3_UNREACHABLE",
-    );
+    ).finally(() => {
+      cliSettled = true;
+    });
     context.settings.cli = resolvedCli.cli;
     previewContexts.get(result)!.settings.cli = resolvedCli.cli;
     result.facts.cliVersion = resolvedCli.version;
@@ -1018,13 +1030,16 @@ export async function collectT3ReadinessOutcome(
     findings: preview.findings.map(({ code, severity }) => ({ code, severity })),
   };
   const retain = () => {
+    const previewContext = previewContexts.get(preview);
     outputContexts.set(result, {
-      ...(previewContexts.get(preview) ?? {
-        workspaceRoot: null,
-        checkout: null,
-        sources: {},
-        settings: {},
-      }),
+      ...(previewContext
+        ? structuredClone(previewContext)
+        : {
+            workspaceRoot: null,
+            checkout: null,
+            sources: {},
+            settings: {},
+          }),
       observed: structuredClone(result),
     });
     return result;
