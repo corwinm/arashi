@@ -234,18 +234,18 @@ const cases: [string, Scenario][] = [
   ],
   [
     "missing explicit provider",
-    { settings: { provider: "missing" }, fail: "T3_PROVIDER_AMBIGUOUS" },
+    { settings: { provider: "missing" }, fail: "T3_PROVIDER_UNAVAILABLE" },
   ],
   [
     "missing saved provider",
-    { server: { defaultModelSelection: saved("missing") }, fail: "T3_PROVIDER_AMBIGUOUS" },
+    { server: { defaultModelSelection: saved("missing") }, fail: "T3_PROVIDER_UNAVAILABLE" },
   ],
   [
     "disabled explicit",
     {
       settings: { provider: "instance-a" },
       providers: [provider("instance-a", { status: "disabled" })],
-      fail: "T3_PROVIDER_AMBIGUOUS",
+      fail: "T3_PROVIDER_UNAVAILABLE",
     },
   ],
   [
@@ -253,7 +253,7 @@ const cases: [string, Scenario][] = [
     {
       settings: { provider: "instance-a" },
       providers: [provider("instance-a", { status: "error" })],
-      fail: "T3_PROVIDER_AMBIGUOUS",
+      fail: "T3_PROVIDER_UNAVAILABLE",
     },
   ],
   [
@@ -263,7 +263,7 @@ const cases: [string, Scenario][] = [
       providers: [
         provider("instance-a", { enabled: false, installed: false, availability: "unavailable" }),
       ],
-      fail: "T3_PROVIDER_AMBIGUOUS",
+      fail: "T3_PROVIDER_UNAVAILABLE",
     },
   ],
   [
@@ -271,7 +271,7 @@ const cases: [string, Scenario][] = [
     {
       settings: { provider: "instance-a" },
       providers: [provider("instance-a", { auth: { status: "unauthenticated" } })],
-      fail: "T3_PROVIDER_AMBIGUOUS",
+      fail: "T3_PROVIDER_UNAVAILABLE",
     },
   ],
   ["unsupported explicit model", { settings: { model: "missing" }, fail: "T3_MODEL_UNAVAILABLE" }],

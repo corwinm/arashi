@@ -40,6 +40,8 @@ export type Scenario =
   | "selection-text"
   | "missing-project"
   | "unknown-provider"
+  | "provider-ambiguous"
+  | "provider-unavailable"
   | "read-failed"
   | "cleanup-failed"
   | "cleanup-unknown"
@@ -125,7 +127,12 @@ export async function withOutcome(
             version: null,
             status: "ready",
             auth: {
-              status: scenario === "unknown-provider" ? "unknown" : "authenticated",
+              status:
+                scenario === "unknown-provider"
+                  ? "unknown"
+                  : scenario === "provider-unavailable"
+                    ? "unauthenticated"
+                    : "authenticated",
               email: canaries[2],
             },
             checkedAt: date,
@@ -148,6 +155,29 @@ export async function withOutcome(
               },
             ],
           },
+          ...(scenario === "provider-ambiguous"
+            ? [
+                {
+                  instanceId: "instance-b",
+                  driver: "fixture-driver",
+                  enabled: true,
+                  installed: true,
+                  version: null,
+                  status: "ready",
+                  auth: { status: "authenticated", email: canaries[2] },
+                  checkedAt: date,
+                  models: [
+                    {
+                      slug: "model-a",
+                      name: canaries[3],
+                      isCustom: false,
+                      isDefault: true,
+                      capabilities: { optionDescriptors: [] },
+                    },
+                  ],
+                },
+              ]
+            : []),
         ],
         settings: {},
         extension: canaries[3],

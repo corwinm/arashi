@@ -113,7 +113,7 @@ test.each(
       };
       if (checkout === "alias") {
         const alias = join(f.root, "physical-alias");
-        await symlink(f.input.workspacePath, alias);
+        await symlink(f.input.workspacePath, alias, "junction");
         other.workspacePath = alias;
       }
       const lock = (await t3ReceiptPath(f.input.workspacePath)) + ".lock";

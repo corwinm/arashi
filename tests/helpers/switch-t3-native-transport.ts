@@ -117,6 +117,12 @@ export async function nativeTransportFixture(
       return Response.json(await applyCommand(JSON.parse(String(init?.body))));
     }) as typeof fetch,
     launchThread: (payload) => applyCommand({ ...payload, type: "orchestration.launchThread" }),
+    ...(process.platform === "win32"
+      ? {
+          assertWindowsOwnerOnly: async () => true,
+          setWindowsOwnerOnly: async () => {},
+        }
+      : {}),
   };
   const input: Parameters<typeof dispatchT3Handoff>[0] = {
     workspacePath,

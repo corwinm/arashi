@@ -1,5 +1,5 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { dispatchT3Handoff, t3ReceiptPath } from "../../src/lib/t3-handoff.ts";
 import { switchFixture } from "../helpers/switch-t3-intent.ts";
@@ -19,7 +19,10 @@ afterEach(async () =>
   Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))),
 );
 test.each(
-  (["linux", "darwin", "win32"] as const).flatMap((platform) =>
+  (process.platform === "win32"
+    ? (["win32"] as const)
+    : (["linux", "darwin", "win32"] as const)
+  ).flatMap((platform) =>
     [
       "default",
       "A".repeat(64),
@@ -45,13 +48,14 @@ test.each(
   const result = await dispatchT3Handoff(f.input);
   expect(result.receiptPath).toBe(await f.path());
   expect(await f.receipt()).toMatchObject({ version: 3, command: "switch", intentId });
-  expect(result.receiptPath!.split("/").at(-1)).toBe(
+  expect(basename(result.receiptPath!)).toBe(
     "i-" + Buffer.from(intentId, "utf8").toString("hex") + ".json",
   );
   if (platform === "win32") {
     expect(acl.some((path) => path.endsWith(".tmp"))).toBe(true);
     expect(acl.some((path) => path.endsWith(".lock"))).toBe(true);
-  } else expect((await stat(result.receiptPath!)).mode & 0o777).toBe(0o600);
+  } else if (process.platform !== "win32")
+    expect((await stat(result.receiptPath!)).mode & 0o777).toBe(0o600);
 });
 test.each(["", "-bad", "a/b", "a b", "é", "a".repeat(65), "a\n", "a\\b"])(
   "A18 invalid dispatcher intent %j zero effects",

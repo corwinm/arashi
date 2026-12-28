@@ -6,8 +6,8 @@ import { constants } from "node:fs";
 import {
   discoverT3Environment,
   identifier,
-  readT3CliVersion,
   readT3Config,
+  resolveT3Cli,
   resolveT3Selection,
   type T3Selection,
   withOwnedT3Session,
@@ -71,7 +71,8 @@ export const T3_READINESS_REASONS = {
   T3_AUTH_UNSUPPORTED: "authentication_unsupported",
   T3_CATALOG_UNAVAILABLE: "catalog_unavailable",
   T3_CATALOG_INVALID: "catalog_invalid",
-  T3_PROVIDER_AMBIGUOUS: "provider_unavailable_or_ambiguous",
+  T3_PROVIDER_AMBIGUOUS: "provider_ambiguous",
+  T3_PROVIDER_UNAVAILABLE: "provider_unavailable",
   T3_MODEL_UNAVAILABLE: "model_unavailable",
   T3_OPTIONS_UNSUPPORTED: "options_unsupported",
   T3_EFFORT_UNSUPPORTED: "effort_unsupported",
@@ -585,13 +586,20 @@ export function resolveT3ReadinessEffectiveSelection(
 function fail(code: Code): never {
   throw new T3HandoffError(code, reasons[code]);
 }
-function bounded<T>(operation: () => Promise<T>, code: Code): Promise<T> {
+function bounded<T>(operation: (signal: AbortSignal) => Promise<T>, code: Code): Promise<T> {
+  const controller = new AbortController();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new T3HandoffError(code, reasons[code])), OPERATION_MS);
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new T3HandoffError(code, reasons[code]));
+    }, OPERATION_MS);
     Promise.resolve()
-      .then(operation)
+      .then(() => operation(controller.signal))
       .then(resolve, reject)
-      .finally(() => clearTimeout(timer));
+      .finally(() => {
+        clearTimeout(timer);
+        controller.abort();
+      });
   });
 }
 async function readBoundedFile(path: string): Promise<string> {
@@ -809,13 +817,36 @@ async function collectPreview(
         ),
       fetch: dependencies.readiness ? dependencies.fetch : boundedReadFetch(dependencies),
     };
-    result.facts.cliVersion = await bounded(
-      () =>
-        readT3CliVersion(context.settings.cli ?? "t3", context.checkout ?? options.cwd, native, {
-          T3CODE_HOME: context.settings.baseDir,
-        }),
+    const allowBundledFallback =
+      !expected &&
+      (context.settings.cli === undefined ||
+        (context.settings.cli === "t3" &&
+          (context.sources?.cli === undefined || context.sources?.cli === "builtin")));
+    let cliSettled = false;
+    const resolvedCli = await bounded(
+      (signal) =>
+        resolveT3Cli(
+          context.settings,
+          context.checkout ?? options.cwd,
+          native,
+          { T3CODE_HOME: context.settings.baseDir },
+          {
+            allowBundledFallback,
+            signal,
+            onResolvedCli: (cli) => {
+              if (cliSettled || signal.aborted) return;
+              context.settings.cli = cli;
+              previewContexts.get(result)!.settings.cli = cli;
+            },
+          },
+        ),
       "T3_UNREACHABLE",
-    );
+    ).finally(() => {
+      cliSettled = true;
+    });
+    context.settings.cli = resolvedCli.cli;
+    previewContexts.get(result)!.settings.cli = resolvedCli.cli;
+    result.facts.cliVersion = resolvedCli.version;
     if (expected && result.facts.cliVersion !== expected.cliVersion) fail("T3_IDENTITY_CHANGED");
     set("cli", "verified", "T3_CLI_VERIFIED");
     active = "runtime";
@@ -999,13 +1030,16 @@ export async function collectT3ReadinessOutcome(
     findings: preview.findings.map(({ code, severity }) => ({ code, severity })),
   };
   const retain = () => {
+    const previewContext = previewContexts.get(preview);
     outputContexts.set(result, {
-      ...(previewContexts.get(preview) ?? {
-        workspaceRoot: null,
-        checkout: null,
-        sources: {},
-        settings: {},
-      }),
+      ...(previewContext
+        ? structuredClone(previewContext)
+        : {
+            workspaceRoot: null,
+            checkout: null,
+            sources: {},
+            settings: {},
+          }),
       observed: structuredClone(result),
     });
     return result;

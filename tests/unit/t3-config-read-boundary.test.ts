@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { readConfigForDiagnostics, ConfigError, ConfigParseError } from "../../src/lib/config.ts";
 import { loadUserConfig, readUserConfigForDiagnostics } from "../../src/lib/user-config.ts";
 
@@ -23,8 +24,8 @@ const valid = JSON.stringify({ version: "1.0.0", reposDir: "./repos", repos: {} 
 // owned child, leaving production behavior unchanged. A writer releases old
 // blocking readFile workers before teardown; the test never leaves a FIFO read.
 async function probe(root: string, path: string, operation: string, fifo?: string, home = root) {
-  const config = resolve("src/lib/config.ts");
-  const context = resolve("src/lib/t3-readiness-context.ts");
+  const config = pathToFileURL(resolve("src/lib/config.ts")).href;
+  const context = pathToFileURL(resolve("src/lib/t3-readiness-context.ts")).href;
   const script = `
     import fs from 'node:fs/promises';
     import { syncBuiltinESMExports } from 'node:module';
@@ -201,7 +202,7 @@ describe("bounded diagnostic config reads", () => {
       await expect(readConfigForDiagnostics(f.root)).rejects.toBeInstanceOf(ConfigError);
     },
   );
-  test.each([false, true])(
+  test.each(process.platform === "win32" ? [false] : [false, true])(
     "accepts a regular target (symlink %s) at the full byte budget without writes",
     async (linked) => {
       const f = await fixture();

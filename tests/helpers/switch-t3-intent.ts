@@ -43,7 +43,7 @@ export async function repository(path: string) {
 }
 export async function identity(path: string) {
   const physical = await realpath(path);
-  const metadata = await stat(physical);
+  const metadata = await stat(physical, { bigint: true });
   return {
     commonDirectory: await realpath(
       resolve(physical, await git(physical, "rev-parse", "--git-common-dir")),
@@ -65,7 +65,7 @@ export type SwitchInput = Parameters<typeof dispatchT3Handoff>[0] & { switch?: S
 export type ProbeDependencies = T3HandoffDependencies & {
   receiptProbe?: (stage: string, boundary: number, path: string) => Promise<void>;
 };
-export async function switchFixture(roots: string[]) {
+export async function switchFixture(roots: string[], options: { realWindowsAcl?: boolean } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "switch-t3-finite-")));
   roots.push(root);
   const workspacePath = await repository(join(root, "checkout spaces 日本"));
@@ -192,6 +192,12 @@ export async function switchFixture(roots: string[]) {
     }) as typeof fetch,
     launchThread: (payload) => applyCommand({ ...payload, type: "orchestration.launchThread" }),
 
+    ...(process.platform === "win32" && !options.realWindowsAcl
+      ? {
+          assertWindowsOwnerOnly: async () => true,
+          setWindowsOwnerOnly: async () => {},
+        }
+      : {}),
     getConfig: async () => nativeConfig(),
     runProcess: async (command, options) => {
       expect(options.cwd).toBe(input.workspacePath);

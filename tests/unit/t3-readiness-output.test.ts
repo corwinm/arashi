@@ -38,6 +38,8 @@ const cases: [Scenario, string, number, string][] = [
   ["selection-text", "checkout_verified", 0, "verified"],
   ["missing-project", "unknown", 0, "verified"],
   ["unknown-provider", "unknown", 0, "verified"],
+  ["provider-ambiguous", "blocked", 1, "verified"],
+  ["provider-unavailable", "blocked", 1, "verified"],
   ["read-failed", "blocked", 1, "verified"],
   ["cleanup-failed", "checkout_verified", 1, "failed"],
   ["cleanup-unknown", "checkout_verified", 1, "unknown"],
@@ -94,6 +96,22 @@ test.each(cases)(
         if (scenario === "missing-project") {
           expect(rendered.data.selection?.provisional).toBe(true);
           expect(rendered.text).toContain(json ? '"provisional": true' : "Provisional");
+        }
+        if (scenario === "provider-ambiguous") {
+          expect(rendered.data.stages.find((s) => s.name === "effectiveSelection")).toMatchObject({
+            state: "failed",
+            code: "T3_PROVIDER_AMBIGUOUS",
+            reason: "provider_ambiguous",
+          });
+          expect(rendered.data.findings[0]?.message).toMatch(/multiple.*provider/i);
+        }
+        if (scenario === "provider-unavailable") {
+          expect(rendered.data.stages.find((s) => s.name === "effectiveSelection")).toMatchObject({
+            state: "failed",
+            code: "T3_PROVIDER_UNAVAILABLE",
+            reason: "provider_unavailable",
+          });
+          expect(rendered.data.findings[0]?.message).toMatch(/unavailable|unauthenticated/i);
         }
       }
     });

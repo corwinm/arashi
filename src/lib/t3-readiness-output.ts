@@ -103,9 +103,13 @@ function finding(code: Code, severity: "error" | "warning"): DoctorFinding {
         ? "Owned-session cleanup could not be verified; successful check observations remain valid."
         : code === "T3_PROVIDER_STATE_UNKNOWN"
           ? "Provider prerequisites are unknown or stale; no task-readiness guarantee is made."
-          : code === "T3_OUTPUT_INVALID"
-            ? "T3 readiness output evidence is invalid or unavailable."
-            : "A T3 readiness prerequisite could not be verified. Review the bounded stage code.";
+          : code === "T3_PROVIDER_AMBIGUOUS"
+            ? "Multiple available T3 provider instances matched; select one instance ID with --t3-provider."
+            : code === "T3_PROVIDER_UNAVAILABLE"
+              ? "The selected or default T3 provider instance is unavailable or unauthenticated; configure and authenticate it in T3 or choose another with --t3-provider."
+              : code === "T3_OUTPUT_INVALID"
+                ? "T3 readiness output evidence is invalid or unavailable."
+                : "A T3 readiness prerequisite could not be verified. Review the bounded stage code.";
   return {
     code,
     severity,
