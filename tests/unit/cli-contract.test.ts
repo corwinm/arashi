@@ -44,6 +44,8 @@ const expectedPaths = [
   "status",
   "switch",
   "sync",
+  "t3",
+  "t3 reset",
   "uninstall",
   "update",
 ];
@@ -1000,9 +1002,9 @@ describe("CLI command contract", () => {
     );
     const options = contract.commands.flatMap((command) => command.options);
 
-    expect(contract.commands).toHaveLength(31);
-    expect(options).toHaveLength(197);
-    expect(new Set(options.map((option) => option.long))).toHaveLength(81);
+    expect(contract.commands).toHaveLength(33);
+    expect(options).toHaveLength(212);
+    expect(new Set(options.map((option) => option.long))).toHaveLength(87);
 
     expect(options.every((option) => option.semanticPolicyOwner.length > 0)).toBe(true);
     expect(

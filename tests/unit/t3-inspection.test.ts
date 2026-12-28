@@ -256,3 +256,130 @@ test("fresh standalone handoff rejects a same-branch replacement after unlock", 
     spy.mockRestore();
   }
 });
+
+test("doctor --t3-handoffs reports lock owner metadata states without creating .coord or disclosing malformed-but-schema-shaped canaries", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { mkdir } = await import("node:fs/promises");
+  const { dirname } = await import("node:path");
+  const { t3CheckoutHashFromReceiptPath, t3CoordLockPath, t3VisibleLockPath } =
+    await import("../../src/lib/t3-lock.ts");
+  const { currentHostProvenance } = await import("../../src/lib/t3-process-identity.ts");
+  const { executeDoctor } = await import("../../src/commands/doctor.ts");
+
+  const f = await switchFixture(roots);
+  const path = f.input.workspacePath;
+  const createPath = await t3ReceiptPath(path);
+  const lockPath = t3VisibleLockPath(createPath);
+  const coordPath = t3CoordLockPath(createPath);
+  const hash = t3CheckoutHashFromReceiptPath(createPath);
+  await mkdir(dirname(createPath), { recursive: true, mode: 0o700 });
+
+  // 1. Absent lock does NOT create .coord
+  const absentReport = await inspectHandoffs(path, undefined, f.dependencies);
+  expect(absentReport.locked).toBe(false);
+  expect(absentReport.lock).toMatchObject({
+    state: "absent",
+    kernelLockHeld: false,
+    digest: null,
+    owner: null,
+    reset: { eligible: false, requiredAcknowledge: null, suggestedCommand: null },
+  });
+  await expect(readFile(coordPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+  // 2. Malformed-but-schema-shaped lock with secret canary in processStartTime / extra field -> unreadable, zero canary disclosure in both JSON and human doctor output!
+  const host = await currentHostProvenance();
+  await writeFile(
+    lockPath,
+    JSON.stringify({
+      version: 1,
+      lockId: randomUUID(),
+      pid: 4242,
+      processStartTime: "SECRET-CANARY-START",
+      hostId: host.hostId,
+      bootId: null,
+      command: "create",
+      intentId: null,
+      checkoutHash: hash,
+      createdAt: "2026-12-28T10:00:00.000Z",
+      extra: "SECRET-CANARY-EXTRA",
+    }),
+    { mode: 0o600 },
+  );
+  const unreadableReport = await inspectHandoffs(path, undefined, f.dependencies);
+  expect(unreadableReport.locked).toBe(true);
+  expect(unreadableReport.lock).toMatchObject({
+    state: "unreadable",
+    kernelLockHeld: false,
+    owner: null,
+    reset: { eligible: true, requiredAcknowledge: "no-live-owner" },
+  });
+  expect(JSON.stringify(unreadableReport)).not.toContain("CANARY");
+
+  // Verify human doctor output also never discloses canary
+  const logs: string[] = [];
+  const logSpy = vi.spyOn(console, "log").mockImplementation((msg?: unknown) => {
+    logs.push(String(msg ?? ""));
+  });
+  try {
+    const exitCode = await executeDoctor({ t3Handoffs: true, path });
+    expect(exitCode).toBe(0);
+    expect(logs.join("\n")).toContain("unreadable");
+    expect(logs.join("\n")).not.toContain("CANARY");
+  } finally {
+    logSpy.mockRestore();
+  }
+
+  // 3. Valid dead owner lock reports allowlisted owner fields (never processStartTime/hostId/bootId!) and standard reset eligibility
+  await writeFile(
+    lockPath,
+    JSON.stringify({
+      version: 1,
+      lockId: randomUUID(),
+      pid: 999999,
+      processStartTime: "darwin-usec:123456789:42",
+      hostId: host.hostId,
+      bootId: host.bootId,
+      command: "switch",
+      intentId: "default",
+      checkoutHash: hash,
+      createdAt: "2026-12-28T10:00:00.000Z",
+    }),
+    { mode: 0o600 },
+  );
+  const deadReport = await inspectHandoffs(path, undefined, {
+    ...f.dependencies,
+    probeProcessAlive: () => "dead",
+  });
+  expect(deadReport.locked).toBe(true);
+  expect(deadReport.lock).toMatchObject({
+    state: "owner-dead",
+    kernelLockHeld: false,
+    owner: {
+      version: 1,
+      pid: 999999,
+      processStartTimePresent: true,
+      command: "switch",
+      intentId: "default",
+      sameHost: true,
+      createdAt: "2026-12-28T10:00:00.000Z",
+    },
+    reset: { eligible: true, requiredAcknowledge: null },
+  });
+  expect(Object.keys(deadReport.lock.owner ?? {}).toSorted()).toEqual([
+    "checkoutHash",
+    "command",
+    "createdAt",
+    "hostId",
+    "intentId",
+    "lockId",
+    "pid",
+    "processStartTimePresent",
+    "sameBoot",
+    "sameHost",
+    "version",
+  ]);
+  expect(JSON.stringify(deadReport)).not.toContain("darwin-usec:123456789:42");
+  expect(deadReport.lock.reset.suggestedCommand).toBe(
+    `aw t3 reset --path '${deadReport.workspace.replaceAll("'", String.raw`'\''`)}' --lock --dry-run`,
+  );
+});

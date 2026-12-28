@@ -314,9 +314,10 @@ export function t3Http(
       });
       if (!response.ok || response.redirected) {
         void response.body?.cancel().catch(() => {});
-        return fail(
+        throw new T3HandoffError(
           response.status === 401 || response.status === 403 ? "T3_AUTH_FAILED" : "T3_HTTP_FAILED",
           "T3 rejected the bounded request.",
+          { status: response.status },
         );
       }
       const reader = response.body?.getReader();
@@ -750,6 +751,7 @@ async function ownedT3SessionLifecycle<T>(
           "T3_WORKSPACE_UNVERIFIED",
           "T3_AUTH_UNSUPPORTED",
           "T3_HTTP_FAILED",
+          "T3_RECONCILIATION_FAILED",
           "T3_UNREACHABLE",
           "T3_RESPONSE_INVALID",
           "T3_CATALOG_UNAVAILABLE",

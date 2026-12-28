@@ -12,7 +12,7 @@ import { preflightT3Native } from "../lib/t3-native.ts";
 import {
   revalidateSwitchGitIdentity,
   switchGitIdentity,
-  switchT3PinnedSettings,
+  switchT3Admission,
   validateSwitchT3Intent,
 } from "../lib/switch-t3-handoff.ts";
 import { runtime } from "../lib/runtime.ts";
@@ -628,17 +628,17 @@ async function executeSwitchSelected(
     let savedResult: T3HandoffResult | undefined;
     try {
       await revalidateSwitchGitIdentity(workspacePath, identity, selected.branchName);
-      const admission = await switchT3PinnedSettings(workspacePath, intentId, deps.t3, {
+      const admission = await switchT3Admission(workspacePath, intentId, deps.t3, {
         branch: selected.branchName,
         explicitSettings,
         promptDigest: t3Request.promptDigest,
         repository: selected.repoName,
       });
-      savedResult = admission?.result;
+      savedResult = admission.pinned?.result;
       const environment = await preflightT3Native(
         workspacePath,
         deps.t3,
-        admission?.settings ?? settings,
+        admission.pinned?.settings ?? settings,
       );
       await revalidateSwitchGitIdentity(workspacePath, identity, selected.branchName);
       handoff = await (deps.dispatchT3Handoff ?? dispatchT3Handoff)({
@@ -646,6 +646,7 @@ async function executeSwitchSelected(
         dependencies: deps.t3,
         dryRun: false,
         environment,
+        expectedSnapshot: admission.snapshot,
         request: t3Request,
         switch: {
           command: "switch",

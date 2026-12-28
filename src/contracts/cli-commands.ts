@@ -1322,6 +1322,15 @@ export const commandSemantics: CommandSemantics = {
     { support: "full" },
     configuredOnly("Repository synchronization requires persisted repository metadata."),
   ),
+  t3: {
+    ...standard(unsupported("The t3 group delegates output to its subcommands."), standalone()),
+    vscode: excluded("Targeted T3 handoff recovery is a terminal-owned workflow."),
+  },
+  "t3 reset": {
+    ...standard({ support: "full" }, standalone()),
+    docs: excluded("This subcommand is documented on the parent t3 command page."),
+    vscode: excluded("Targeted T3 handoff recovery is a terminal-owned workflow."),
+  },
   uninstall: {
     json: unsupported("Product uninstall has no JSON or force mode."),
     docs: required(),
@@ -2094,6 +2103,7 @@ const completionOptionKinds: Record<string, CompletionCandidateKind> = {
   "create:--conflict": "choice",
   "create:--permission": "choice",
   "switch:--permission": "choice",
+  "t3 reset:--acknowledge": "choice",
   "move:--from": "workspace",
   "move:--to": "workspace",
 };

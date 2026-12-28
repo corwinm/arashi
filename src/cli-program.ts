@@ -23,6 +23,7 @@ import { createCommand as createShellCommand } from "./commands/shell.ts";
 import { createCommand as createStatusCommand } from "./commands/status.ts";
 import { createCommand as createSwitchCommand } from "./commands/switch.ts";
 import { createCommand as createSyncCommand } from "./commands/sync.ts";
+import { createCommand as createT3Command } from "./commands/t3.ts";
 import { createCommand as createUpdateCommand } from "./commands/update.ts";
 import { createCommand as createUninstallCommand } from "./commands/uninstall.ts";
 import { detectTerminalContext } from "./lib/terminal-context.ts";
@@ -70,6 +71,7 @@ export function buildProgram(options: BuildProgramOptions = {}): Command {
     createShellCommand(),
     createSetupCommand(),
     createSwitchCommand(),
+    createT3Command(),
     createUpdateCommand(pkg.version),
   ])
     program.addCommand(command);

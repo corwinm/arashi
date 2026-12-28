@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { readHandoffNamespace, revalidateSwitchGitIdentity } from "./switch-t3-handoff.ts";
-import { projectUsesWorkspace, type T3HandoffDependencies } from "./t3-handoff.ts";
+import { projectUsesWorkspace, t3ReceiptPath, type T3HandoffDependencies } from "./t3-handoff.ts";
+import { inspectLockState } from "./t3-lock.ts";
 import { verifyProjection } from "./t3-launch.ts";
 import {
   identifier,
@@ -8,6 +9,16 @@ import {
   withVerifiedT3Session,
   type T3NativeEnvironment,
 } from "./t3-native.ts";
+import {
+  classifyValidReceipt,
+  lockResetPolicy,
+  type T3ReconciliationEvidence,
+} from "./t3-reset.ts";
+
+const shellQuotePath = (targetPath: string, platform: NodeJS.Platform): string =>
+  platform === "win32"
+    ? `'${targetPath.replaceAll("'", "''")}'`
+    : `'${targetPath.replaceAll("'", String.raw`'\''`)}'`;
 
 export async function inspectHandoffs(
   path: string,
@@ -15,11 +26,12 @@ export async function inspectHandoffs(
   dependencies: T3HandoffDependencies = {},
 ) {
   const workspace = await realpath(path);
-  const { entries, identity, lockPath, locked } = await readHandoffNamespace(
-    workspace,
-    dependencies,
-  );
-  const evidence = new Map<string, string>();
+  const createPath = await t3ReceiptPath(workspace, dependencies);
+  const { entries, identity, lockPath } = await readHandoffNamespace(workspace, dependencies);
+  const lockInfo = await inspectLockState(createPath, dependencies);
+  const locked = lockInfo.state !== "absent";
+
+  const evidence = new Map<string, T3ReconciliationEvidence>();
   if (environment && entries.length) {
     await withVerifiedT3Session(
       environment,
@@ -55,11 +67,29 @@ export async function inspectHandoffs(
       "reconciliation",
     );
   }
+
+  const lockPolicy = lockResetPolicy(lockInfo.state);
+  const quotedWorkspace = shellQuotePath(workspace, dependencies.platform ?? process.platform);
+  const lock = {
+    state: lockInfo.state,
+    kernelLockHeld: lockInfo.kernelLockHeld,
+    digest: lockInfo.digest,
+    pidRecycled: lockInfo.pidRecycled,
+    owner: lockInfo.owner,
+    reset: {
+      eligible: lockPolicy.eligible,
+      requiredAcknowledge: lockPolicy.requiredAcknowledge,
+      suggestedCommand: lockPolicy.eligible
+        ? `aw t3 reset --path ${quotedWorkspace} --lock --dry-run`
+        : null,
+    },
+  };
+
   const receipts = [];
-  for (const { intent, receipt, checkoutMatches } of entries) {
+  for (const { intent, receipt, digest, checkoutMatches } of entries) {
     const ids = receipt.native;
     const phase = receipt.adapterVersion === "2" && ids ? ids.phase : "legacy";
-    const proof = environment
+    const proof: T3ReconciliationEvidence = environment
       ? (evidence.get(receipt.receiptPath!) ?? "unverified")
       : "not-checked";
     const matches = await revalidateSwitchGitIdentity(workspace, identity, receipt.branch).then(
@@ -76,6 +106,12 @@ export async function inspectHandoffs(
             (!environment || ids?.environmentId === environment.environmentId)
           ? "retry-same-intent-only"
           : "manual-reconciliation";
+    const classified = classifyValidReceipt({
+      receipt,
+      checkoutMatches,
+      branchMatches: matches,
+      evidence: proof,
+    });
     receipts.push({
       intent,
       branch: receipt.branch,
@@ -90,7 +126,14 @@ export async function inspectHandoffs(
       projectId: identifier(ids?.projectId ?? receipt.project.id),
       threadId: identifier(ids?.threadId ?? receipt.thread.id),
       messageId: identifier(ids?.messageId),
+      digest,
+      reset: {
+        eligible: !locked,
+        classification: classified.classification,
+        requiredAcknowledge: classified.requiredAcknowledge,
+        blockedByLock: locked,
+      },
     });
   }
-  return { workspace, lockPath, locked, receipts };
+  return { workspace, lockPath, locked, lock, receipts };
 }
