@@ -7,6 +7,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import { T3HandoffError } from "../../src/lib/t3-error.ts";
 import {
   acquireTwoLayerCheckoutLock,
+  defaultAssertWindowsOwnerOnly,
+  defaultSetWindowsOwnerOnly,
   incrementCheckoutGeneration,
   inspectLockState,
   parseLockOwnerRecord,
@@ -34,6 +36,20 @@ afterEach(async () => {
 
 const receiptPathIn = (root: string, hash = "a".repeat(64)): string =>
   join(root, ".git", ".arashi-t3-handoffs", `${hash}.json`);
+
+const mkdirPrivate = async (dir: string): Promise<void> => {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (process.platform === "win32") {
+    await defaultSetWindowsOwnerOnly(dir);
+  }
+};
+
+const writePrivateFile = async (path: string, content: string): Promise<void> => {
+  await writeFile(path, content, { mode: 0o600 });
+  if (process.platform === "win32") {
+    await defaultSetWindowsOwnerOnly(path);
+  }
+};
 
 const createJsonLineReader = (child: ReturnType<typeof spawn>) => {
   let out = "";
@@ -132,7 +148,7 @@ describe("t3-lock", () => {
     // Externally replace the visible lock with a foreign file.
     const foreignLockId = randomUUID();
     await rm(acquired.lockPath, { force: true });
-    await writeFile(
+    await writePrivateFile(
       acquired.lockPath,
       JSON.stringify({
         version: 1,
@@ -146,7 +162,6 @@ describe("t3-lock", () => {
         checkoutHash: t3CheckoutHashFromReceiptPath(receiptPath),
         createdAt: new Date().toISOString(),
       }),
-      { mode: 0o600 },
     );
 
     await expect(acquired.release()).rejects.toMatchObject({ code: "T3_LOCK_CLEANUP_FAILED" });
@@ -255,7 +270,7 @@ describe("t3-lock", () => {
     expect(await readCheckoutGeneration(receiptPath)).toBe(2);
 
     // Corrupt .gen.json fails closed!
-    await writeFile(t3GenerationPath(receiptPath), '{"version":1,"generation":', { mode: 0o600 });
+    await writePrivateFile(t3GenerationPath(receiptPath), '{"version":1,"generation":');
     await expect(readCheckoutGeneration(receiptPath)).rejects.toMatchObject({
       code: "T3_RECEIPT_UNSAFE",
     });
@@ -272,8 +287,8 @@ describe("t3-lock", () => {
     await expect(readFile(coordPath)).rejects.toMatchObject({ code: "ENOENT" });
 
     // Simulated held Layer 1 (existing 0-byte .coord file) with absent Layer 2 file still reports owner-live!
-    await mkdir(dirname(coordPath), { recursive: true, mode: 0o700 });
-    await writeFile(coordPath, "", { mode: 0o600 });
+    await mkdirPrivate(dirname(coordPath));
+    await writePrivateFile(coordPath, "");
     const heldAdapter: T3KernelLockAdapter = {
       acquireExclusive: async () => {
         throw new T3HandoffError("T3_HANDOFF_LOCKED", "locked");
@@ -290,14 +305,42 @@ describe("t3-lock", () => {
     const root = await makeTempDir();
     const receiptPath = receiptPathIn(root);
     const hash = t3CheckoutHashFromReceiptPath(receiptPath);
-    await mkdir(dirname(receiptPath), { recursive: true, mode: 0o700 });
+    await mkdirPrivate(dirname(receiptPath));
+    if (process.platform === "win32") {
+      const host = await currentHostProvenance({ platform: "win32", hostname: () => "win-box" });
+      await writePrivateFile(
+        t3VisibleLockPath(receiptPath),
+        JSON.stringify({
+          version: 1,
+          lockId: randomUUID(),
+          pid: process.pid,
+          processStartTime: "win32-filetime:100",
+          hostId: host.hostId,
+          bootId: null,
+          command: "create",
+          intentId: null,
+          checkoutHash: hash,
+          createdAt: "2026-12-28T10:00:00.000Z",
+        }),
+      );
+      const info = await inspectLockState(receiptPath, {
+        platform: "win32",
+        hostname: () => "win-box",
+        probeProcessAlive: () => "alive",
+        captureProcessStartTime: async () => "win32-filetime:999",
+      });
+      expect(info.state).toBe("owner-dead");
+      expect(info.pidRecycled).toBe(true);
+      expect(await defaultAssertWindowsOwnerOnly(t3VisibleLockPath(receiptPath))).toBe(true);
+      return;
+    }
     const host = await currentHostProvenance({
       platform: "linux",
       hostname: () => "box",
       readText: async () => "11111111-2222-4333-8444-555555555555\n",
       readLink: async () => "pid:[4026531836]",
     });
-    await writeFile(
+    await writePrivateFile(
       t3VisibleLockPath(receiptPath),
       JSON.stringify({
         version: 1,
@@ -311,7 +354,6 @@ describe("t3-lock", () => {
         checkoutHash: hash,
         createdAt: "2026-12-28T10:00:00.000Z",
       }),
-      { mode: 0o600 },
     );
     const info = await inspectLockState(receiptPath, {
       platform: "linux",

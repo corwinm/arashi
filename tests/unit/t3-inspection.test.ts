@@ -81,6 +81,7 @@ test("standalone create uses the new checkout and personal settings without init
       { t3: "test", noHooks: true, conflict: reuse ? "REUSE_EXISTING" : undefined },
       {
         resolveWorkspaceContext: async () => context,
+        t3: f.dependencies,
         preflightT3Native: async (_cwd, _deps, settings) => {
           expect(settings?.provider).toBe("codex");
           return f.input.environment;
@@ -261,8 +262,12 @@ test("doctor --t3-handoffs reports lock owner metadata states without creating .
   const { randomUUID } = await import("node:crypto");
   const { mkdir } = await import("node:fs/promises");
   const { dirname } = await import("node:path");
-  const { t3CheckoutHashFromReceiptPath, t3CoordLockPath, t3VisibleLockPath } =
-    await import("../../src/lib/t3-lock.ts");
+  const {
+    defaultSetWindowsOwnerOnly,
+    t3CheckoutHashFromReceiptPath,
+    t3CoordLockPath,
+    t3VisibleLockPath,
+  } = await import("../../src/lib/t3-lock.ts");
   const { currentHostProvenance } = await import("../../src/lib/t3-process-identity.ts");
   const { executeDoctor } = await import("../../src/commands/doctor.ts");
 
@@ -273,6 +278,9 @@ test("doctor --t3-handoffs reports lock owner metadata states without creating .
   const coordPath = t3CoordLockPath(createPath);
   const hash = t3CheckoutHashFromReceiptPath(createPath);
   await mkdir(dirname(createPath), { recursive: true, mode: 0o700 });
+  if (process.platform === "win32") {
+    await defaultSetWindowsOwnerOnly(dirname(createPath));
+  }
 
   // 1. Absent lock does NOT create .coord
   const absentReport = await inspectHandoffs(path, undefined, f.dependencies);
@@ -305,6 +313,9 @@ test("doctor --t3-handoffs reports lock owner metadata states without creating .
     }),
     { mode: 0o600 },
   );
+  if (process.platform === "win32") {
+    await defaultSetWindowsOwnerOnly(lockPath);
+  }
   const unreadableReport = await inspectHandoffs(path, undefined, f.dependencies);
   expect(unreadableReport.locked).toBe(true);
   expect(unreadableReport.lock).toMatchObject({

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import {
   chmod,
@@ -13,7 +13,6 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { promisify } from "node:util";
 import { T3HandoffError } from "./t3-error.ts";
 import { nativeChildEnvironment } from "./t3-native.ts";
 import {
@@ -25,8 +24,6 @@ import {
   SHA256_HEX_RE,
   type T3ProcessIdentityDeps,
 } from "./t3-process-identity.ts";
-
-const execFileAsync = promisify(execFile);
 
 export const MAX_LOCK_PARSE_BYTES = 16 * 1024;
 export const MAX_RECEIPT_PARSE_BYTES = 1024 * 1024;
@@ -133,96 +130,209 @@ export const t3GenerationPath = (receiptPath: string): string =>
 
 export const t3VisibleLockPath = (receiptPath: string): string => `${receiptPath}.lock`;
 
-const windowsAclSetScript = String.raw`
+const windowsAclWorkerScript = String.raw`
 $ErrorActionPreference = 'Stop'
-$target = $env:ARASHI_T3_RECEIPT_PATH
-$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$isDirectory = [System.IO.Directory]::Exists($target)
-$item = if ($isDirectory) { [System.IO.DirectoryInfo]::new($target) } else { [System.IO.FileInfo]::new($target) }
-$acl = $item.GetAccessControl()
-$acl.SetOwner($identity)
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
-$rights = [System.Security.AccessControl.FileSystemRights]::FullControl
-$inheritance = [System.Security.AccessControl.InheritanceFlags]::None
-if ($isDirectory) { $inheritance = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
-$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($identity, $rights, $inheritance, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
-$acl.AddAccessRule($rule)
-$item.SetAccessControl($acl)
-`;
-
-const windowsAclProbeScript = String.raw`
-$ErrorActionPreference = 'Stop'
-$target = $env:ARASHI_T3_RECEIPT_PATH
-$item = Get-Item -LiteralPath $target -Force
-$reparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
-$acl = Get-Acl -LiteralPath $target
 $sidType = [System.Security.Principal.SecurityIdentifier]
-$access = @($acl.Access | ForEach-Object {
-  @{ identity = $_.IdentityReference.Translate($sidType).Value; type = $_.AccessControlType.ToString() }
-})
-@{
-  owner = $acl.GetOwner($sidType).Value
-  currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  protected = $acl.AreAccessRulesProtected
-  reparse = $reparse
-  access = $access
-} | ConvertTo-Json -Compress -Depth 3
+$currentUserObj = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$currentUserSid = $currentUserObj.Value
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  if ([string]::IsNullOrWhiteSpace($line)) { continue }
+  $reqId = 0
+  try {
+    $req = $line | ConvertFrom-Json
+    $reqId = $req.id
+    $op = [string]$req.op
+    $target = [string]$req.path
+    if ($op -eq 'set') {
+      $isDirectory = [System.IO.Directory]::Exists($target)
+      $item = if ($isDirectory) { [System.IO.DirectoryInfo]::new($target) } else { [System.IO.FileInfo]::new($target) }
+      $acl = $item.GetAccessControl()
+      $acl.SetOwner($currentUserObj)
+      $acl.SetAccessRuleProtection($true, $false)
+      foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
+      $rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+      $inheritance = [System.Security.AccessControl.InheritanceFlags]::None
+      if ($isDirectory) { $inheritance = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
+      $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($currentUserObj, $rights, $inheritance, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
+      $acl.AddAccessRule($rule)
+      $item.SetAccessControl($acl)
+      $out = @{ id = $reqId; ok = $true }
+    } elseif ($op -eq 'probe') {
+      $item = Get-Item -LiteralPath $target -Force
+      $reparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+      $acl = Get-Acl -LiteralPath $target
+      $access = @($acl.Access | ForEach-Object {
+        @{ identity = $_.IdentityReference.Translate($sidType).Value; type = $_.AccessControlType.ToString() }
+      })
+      $out = @{
+        id = $reqId
+        ok = $true
+        owner = $acl.GetOwner($sidType).Value
+        currentUser = $currentUserSid
+        protected = $acl.AreAccessRulesProtected
+        reparse = $reparse
+        access = $access
+      }
+    } elseif ($op -eq 'reparse') {
+      $item = Get-Item -LiteralPath $target -Force
+      $reparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+      $out = @{ id = $reqId; ok = $true; reparse = $reparse }
+    } else {
+      $out = @{ id = $reqId; ok = $false; error = 'unknown op' }
+    }
+  } catch {
+    $out = @{ id = $reqId; ok = $false; error = 'failed' }
+  }
+  [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress -Depth 4))
+  [Console]::Out.Flush()
+}
 `;
 
-const windowsReparseProbeScript = String.raw`
-$ErrorActionPreference = 'Stop'
-$target = $env:ARASHI_T3_RECEIPT_PATH
-$item = Get-Item -LiteralPath $target -Force
-$reparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
-@{ reparse = $reparse } | ConvertTo-Json -Compress
-`;
-
-const windowsPowerShellEnv = (targetPath: string): NodeJS.ProcessEnv => {
-  const env = nativeChildEnvironment({ ARASHI_T3_RECEIPT_PATH: targetPath }, "win32");
+const windowsPowerShellEnv = (): NodeJS.ProcessEnv => {
+  const env = nativeChildEnvironment({}, "win32");
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === "psmodulepath") delete env[key];
   }
   return env;
 };
 
-const runWindowsPowerShell = async (script: string, targetPath: string): Promise<string> => {
-  const { stdout } = await execFileAsync(
-    "powershell.exe",
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-EncodedCommand",
-      Buffer.from(script, "utf16le").toString("base64"),
-    ],
-    { env: windowsPowerShellEnv(targetPath), encoding: "utf8" },
-  );
-  return stdout;
+interface WindowsAclWorkerResponse {
+  id: number;
+  ok: boolean;
+  owner?: unknown;
+  currentUser?: unknown;
+  protected?: unknown;
+  reparse?: unknown;
+  access?: unknown;
+  error?: string;
+}
+
+class WindowsAclWorker {
+  #child: ChildProcess | null = null;
+  #buffer = "";
+  #nextId = 1;
+  #pending = new Map<
+    number,
+    {
+      resolve: (res: WindowsAclWorkerResponse) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  #ensureChild(): ChildProcess {
+    if (this.#child && this.#child.exitCode === null && !this.#child.killed) {
+      return this.#child;
+    }
+    const child = spawn(
+      "powershell.exe",
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(windowsAclWorkerScript, "utf16le").toString("base64"),
+      ],
+      {
+        env: windowsPowerShellEnv(),
+        stdio: ["pipe", "pipe", "ignore"],
+      },
+    );
+    child.unref();
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      this.#buffer += chunk;
+      let newlineIndex = this.#buffer.indexOf("\n");
+      while (newlineIndex >= 0) {
+        const line = this.#buffer.slice(0, newlineIndex).trim();
+        this.#buffer = this.#buffer.slice(newlineIndex + 1);
+        if (line) {
+          try {
+            const parsed = JSON.parse(line) as WindowsAclWorkerResponse;
+            const waiter = this.#pending.get(parsed.id);
+            if (waiter) {
+              clearTimeout(waiter.timer);
+              this.#pending.delete(parsed.id);
+              waiter.resolve(parsed);
+            }
+          } catch {
+            // ignore non-JSON line
+          }
+        }
+        newlineIndex = this.#buffer.indexOf("\n");
+      }
+    });
+    const failAll = (reason: string) => {
+      for (const [id, waiter] of this.#pending) {
+        clearTimeout(waiter.timer);
+        this.#pending.delete(id);
+        waiter.reject(new Error(reason));
+      }
+      if (this.#child === child) {
+        this.#child = null;
+      }
+    };
+    child.on("error", () => failAll("Windows ACL helper could not be started."));
+    child.on("exit", () => failAll("Windows ACL helper exited unexpectedly."));
+    this.#child = child;
+    return child;
+  }
+
+  request(op: "set" | "probe" | "reparse", targetPath: string): Promise<WindowsAclWorkerResponse> {
+    const child = this.#ensureChild();
+    const id = this.#nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.#pending.delete(id)) {
+          reject(new Error("Windows ACL helper timed out."));
+        }
+      }, 15_000);
+      timer.unref?.();
+      this.#pending.set(id, { resolve, reject, timer });
+      child.stdin?.write(`${JSON.stringify({ id, op, path: targetPath })}\n`, (err) => {
+        if (err && this.#pending.delete(id)) {
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+    });
+  }
+}
+
+let sharedWindowsAclWorker: WindowsAclWorker | null = null;
+const getWindowsAclWorker = (): WindowsAclWorker => {
+  sharedWindowsAclWorker ??= new WindowsAclWorker();
+  return sharedWindowsAclWorker;
 };
 
 export const defaultSetWindowsOwnerOnly = async (targetPath: string): Promise<void> => {
-  await runWindowsPowerShell(windowsAclSetScript, targetPath);
+  const res = await getWindowsAclWorker().request("set", targetPath);
+  if (!res.ok) {
+    throw new T3HandoffError(
+      "T3_RECEIPT_UNSAFE",
+      "Failed to apply owner-only Windows ACL to receipt storage.",
+    );
+  }
 };
 
 export const defaultAssertWindowsOwnerOnly = async (targetPath: string): Promise<boolean> => {
   try {
-    const stdout = await runWindowsPowerShell(windowsAclProbeScript, targetPath);
-    const parsed = JSON.parse(stdout) as {
-      owner?: unknown;
-      currentUser?: unknown;
-      protected?: unknown;
-      reparse?: unknown;
-      access?: unknown;
-    };
+    const parsed = await getWindowsAclWorker().request("probe", targetPath);
+    if (!parsed.ok) return false;
+    const accessList = Array.isArray(parsed.access)
+      ? parsed.access
+      : parsed.access && typeof parsed.access === "object"
+        ? [parsed.access]
+        : [];
     return (
       parsed.reparse === false &&
       parsed.protected === true &&
       typeof parsed.owner === "string" &&
       parsed.owner === parsed.currentUser &&
-      Array.isArray(parsed.access) &&
-      parsed.access.length > 0 &&
-      parsed.access.every(
+      accessList.length > 0 &&
+      accessList.every(
         (entry) =>
           entry !== null &&
           typeof entry === "object" &&
@@ -237,15 +347,15 @@ export const defaultAssertWindowsOwnerOnly = async (targetPath: string): Promise
 
 const defaultAssertWindowsNotReparsePoint = async (targetPath: string): Promise<boolean> => {
   try {
-    const stdout = await runWindowsPowerShell(windowsReparseProbeScript, targetPath);
-    const parsed = JSON.parse(stdout) as { reparse?: unknown };
-    return parsed.reparse === false;
+    const parsed = await getWindowsAclWorker().request("reparse", targetPath);
+    return parsed.ok && parsed.reparse === false;
   } catch {
     return false;
   }
 };
 
 export const defaultSyncDirectory = async (dirPath: string): Promise<void> => {
+  if (process.platform === "win32") return;
   const handle = await open(dirPath, "r");
   try {
     await handle.sync();
@@ -782,7 +892,7 @@ export const createDefaultKernelLockAdapter = (
           const pathBuf = encodeUtf16Z(coordPath);
           const handle = win.createFileW(
             win.ptr(pathBuf),
-            WIN_GENERIC_READ | WIN_GENERIC_WRITE,
+            (WIN_GENERIC_READ | WIN_GENERIC_WRITE) >>> 0,
             0,
             null,
             WIN_OPEN_ALWAYS,
@@ -935,8 +1045,8 @@ export const createDefaultKernelLockAdapter = (
           const pathBuf = encodeUtf16Z(coordPath);
           const handle = win.createFileW(
             win.ptr(pathBuf),
-            WIN_GENERIC_READ,
-            WIN_FILE_SHARE_READ | WIN_FILE_SHARE_WRITE,
+            WIN_GENERIC_READ >>> 0,
+            (WIN_FILE_SHARE_READ | WIN_FILE_SHARE_WRITE) >>> 0,
             null,
             WIN_OPEN_EXISTING,
             WIN_FILE_ATTRIBUTE_NORMAL,

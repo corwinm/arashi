@@ -33,15 +33,27 @@ afterEach(async () => {
 
 const sha256Hex = (buf: Buffer | string): string => createHash("sha256").update(buf).digest("hex");
 
+const winFastDeps =
+  process.platform === "win32"
+    ? {
+        assertWindowsOwnerOnly: async () => true,
+        setWindowsOwnerOnly: async () => undefined,
+      }
+    : {};
+
 const runJsonReset = async (
   options: Parameters<typeof executeT3Reset>[0],
   args: readonly unknown[] = [],
-  hooks: Omit<Parameters<typeof executeT3Reset>[2], "writeStdout" | "writeStderr"> = {},
+  hooks: Omit<
+    NonNullable<Parameters<typeof executeT3Reset>[2]>,
+    "writeStdout" | "writeStderr"
+  > = {},
 ) => {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const exitCode = await executeT3Reset({ ...options, json: true }, args, {
     ...hooks,
+    dependencies: { ...winFastDeps, ...hooks.dependencies },
     stdinIsTTY: false,
     stdoutIsTTY: false,
     writeStdout: (line) => stdout.push(line),
@@ -283,6 +295,7 @@ describe("aw t3 reset --lock matrix", () => {
     });
     await writeFile(lockPath, lockPayload, { mode: 0o600 });
     const deadDeps = {
+      ...winFastDeps,
       probeProcessAlive: () => "dead" as const,
     };
 
@@ -556,7 +569,7 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
     const origRun = f.dependencies.runProcess!;
     const brokenCleanupDeps = {
       ...f.dependencies,
-      runProcess: async (command: string[], options: Parameters<typeof origRun>[1]) =>
+      runProcess: async (command: readonly string[], options: Parameters<typeof origRun>[1]) =>
         command.includes("list")
           ? { exitCode: 0, stdout: "invalid", stderr: "" }
           : origRun(command, options),
@@ -800,7 +813,7 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
     const initialCommands = f.commands.length;
 
     // 1. Switch captures admission snapshot BEFORE preflight (observing accepted receipt).
-    const admission = await switchT3Admission(path, "default");
+    const admission = await switchT3Admission(path, "default", f.dependencies);
     expect(admission.snapshot.receipt.exists).toBe(true);
 
     // 2. Operator runs `aw t3 reset --intent default` while switch is in preflight!
@@ -830,7 +843,7 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
     const path = f.input.workspacePath;
 
     // 1. Process B captures admission snapshot while receipt is ABSENT (generation 0).
-    const admissionB = await switchT3Admission(path, "default");
+    const admissionB = await switchT3Admission(path, "default", f.dependencies);
     expect(admissionB.snapshot).toEqual({ generation: 0, receipt: { exists: false } });
 
     // 2. Process A dispatches and succeeds (increments generation to 1, creates receipt).
@@ -865,15 +878,19 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
     const path = f.input.workspacePath;
     const createPath = await t3ReceiptPath(path);
 
-    const snapshot = await captureAdmissionSnapshot(createPath, createPath);
+    const snapshot = await captureAdmissionSnapshot(createPath, createPath, f.dependencies);
     expect(snapshot).toEqual({ generation: 0, receipt: { exists: false } });
 
     // Intervening mutation bumps checkout generation under lock.
-    const lock = await acquireTwoLayerCheckoutLock(createPath, {
-      command: "create",
-      intentId: null,
-    });
-    await incrementCheckoutGeneration(createPath);
+    const lock = await acquireTwoLayerCheckoutLock(
+      createPath,
+      {
+        command: "create",
+        intentId: null,
+      },
+      f.dependencies,
+    );
+    await incrementCheckoutGeneration(createPath, f.dependencies);
     await lock.release();
 
     await expect(
@@ -1080,7 +1097,7 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
         {
           resolveWorkspaceContext: async () => context,
           preflightT3Native: async () => {
-            await incrementCheckoutGeneration(plannedReceipt);
+            await incrementCheckoutGeneration(plannedReceipt, f.dependencies);
             return f.input.environment;
           },
           t3: f.dependencies,
