@@ -1,3 +1,9 @@
+## [1.47.0](https://github.com/corwinm/arashi/compare/v1.46.0...v1.47.0) (2026-12-29)
+
+### Features
+
+- **t3:** add lock owner metadata, two-layer locking, and targeted aw t3 reset ([#241](https://github.com/corwinm/arashi/issues/241)) ([875b6a2](https://github.com/corwinm/arashi/commit/875b6a2962a5723d93f3ca0d78b5d90e7766776e)), closes [corwinm/arashi-arashi#393](https://github.com/corwinm/arashi-arashi/issues/393) [corwinm/arashi-arashi#393](https://github.com/corwinm/arashi-arashi/issues/393)
+
 ## [1.46.0](https://github.com/corwinm/arashi/compare/v1.45.1...v1.46.0) (2026-12-28)
 
 ### Features
