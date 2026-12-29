@@ -317,6 +317,27 @@ const missingDestinationParents = async (base: string, destination: string): Pro
   return missing;
 };
 
+export function planStandaloneWorktreeDestination(
+  context: StandaloneWorkspaceContext,
+  branch: string,
+): { worktreesBase: string; destination: string } {
+  const worktreesBase =
+    context.effective?.worktreesBase ??
+    resolve(context.mainRoot, context.config.worktreesDir ?? ".worktrees");
+  const branchComponent =
+    context.config.worktreeNaming?.branchSlashes === "flatten"
+      ? branch.replaceAll("/", "-")
+      : branch;
+  const namespace =
+    context.config.worktreeNaming?.style === "repo-branch"
+      ? `${context.repository.name}-${branchComponent}`
+      : branchComponent;
+  return {
+    worktreesBase,
+    destination: join(worktreesBase, ...namespace.split("/")),
+  };
+}
+
 export async function createStandaloneWorktree(
   context: StandaloneWorkspaceContext,
   branch: string,
@@ -342,18 +363,7 @@ export async function createStandaloneWorktree(
       `Standalone repository is missing immutable create-base plan entry for '${context.mainRoot}'`,
     );
   }
-  const worktreesBase =
-    context.effective?.worktreesBase ??
-    resolve(context.mainRoot, context.config.worktreesDir ?? ".worktrees");
-  const branchComponent =
-    context.config.worktreeNaming?.branchSlashes === "flatten"
-      ? branch.replaceAll("/", "-")
-      : branch;
-  const namespace =
-    context.config.worktreeNaming?.style === "repo-branch"
-      ? `${context.repository.name}-${branchComponent}`
-      : branchComponent;
-  const destination = join(worktreesBase, ...namespace.split("/"));
+  const { worktreesBase, destination } = planStandaloneWorktreeDestination(context, branch);
   const { applicable: baseIsInsideRepository, rule: ignoreRule } = standaloneIgnoreLayout(
     context.mainRoot,
     worktreesBase,

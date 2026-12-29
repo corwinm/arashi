@@ -79,6 +79,7 @@ import { releaseHookInterruptGuards, resolveHookInputMode } from "../lib/hooks.t
 import { formatCreateHookSummary } from "../lib/create-hook-output.ts";
 import {
   createStandaloneWorktree,
+  planStandaloneWorktreeDestination,
   StandaloneDestinationNotIgnoredError,
 } from "../lib/standalone.ts";
 import {
@@ -99,11 +100,15 @@ import {
   type EffectiveBaseBranch,
 } from "../lib/base-branch-policy.ts";
 import {
+  canonicalizePlannedPath,
+  captureAdmissionSnapshot,
   dispatchT3Handoff,
   preflightT3Native,
   resolveT3HandoffRequest,
   T3HandoffError,
+  t3ReceiptPathForCanonical,
   T3_PERMISSION_MODES,
+  type T3AdmissionSnapshot,
   type T3HandoffDependencies,
   type T3HandoffResult,
   type T3PermissionMode,
@@ -1638,6 +1643,49 @@ export async function executeCreate(
             standaloneRequest.source,
             true,
           );
+    const resolveCommonDirForPlannedCreate = async (repoRoot: string): Promise<string> => {
+      if (deps.t3?.resolveGitCommonDirectory) {
+        return await deps.t3.resolveGitCommonDirectory(repoRoot);
+      }
+      const raw = (await exec(["rev-parse", "--git-common-dir"], repoRoot)).stdout.trim();
+      if (!raw) {
+        throw new T3HandoffError(
+          "T3_WORKSPACE_UNVERIFIED",
+          "Cannot resolve Git common directory for standalone T3 admission snapshot.",
+        );
+      }
+      return await realpath(isAbsolute(raw) ? raw : resolve(repoRoot, raw));
+    };
+    let standalonePlannedCanonical: string | undefined;
+    let standaloneAdmissionSnapshot: T3AdmissionSnapshot | undefined;
+    if (t3Request && !options.dryRun) {
+      const { destination } = planStandaloneWorktreeDestination(workspaceContext, branchName);
+      standalonePlannedCanonical = await canonicalizePlannedPath(destination);
+      let commonDir: string;
+      try {
+        commonDir = await resolveCommonDirForPlannedCreate(workspaceContext.mainRoot);
+      } catch (error) {
+        if (error instanceof T3HandoffError) throw error;
+        throw new T3HandoffError(
+          "T3_WORKSPACE_UNVERIFIED",
+          "Cannot verify Git common directory before T3 preflight.",
+        );
+      }
+      const plannedReceiptPath = t3ReceiptPathForCanonical(standalonePlannedCanonical, commonDir);
+      try {
+        standaloneAdmissionSnapshot = await captureAdmissionSnapshot(
+          plannedReceiptPath,
+          plannedReceiptPath,
+          deps.t3,
+        );
+      } catch (error) {
+        if (error instanceof T3HandoffError) throw error;
+        throw new T3HandoffError(
+          "T3_RECEIPT_UNSAFE",
+          "Cannot capture T3 admission snapshot before preflight.",
+        );
+      }
+    }
     const environment = await prepareEnvironment(workspaceContext.config.defaults?.t3);
     let preparedIdentity: Awaited<ReturnType<typeof switchGitIdentity>> | undefined;
     const standaloneResult = await createStandaloneWorktree(
@@ -1695,6 +1743,8 @@ export async function executeCreate(
         dependencies: deps.t3,
         selected,
         requireReceipt: standaloneResult.reusedCheckout,
+        expectedSnapshot: standaloneAdmissionSnapshot,
+        plannedCanonicalWorkspace: standalonePlannedCanonical,
       });
       t3Handoff.navigation = await navigation(t3Handoff, options.t3Open === true);
     }
@@ -1825,7 +1875,6 @@ export async function executeCreate(
     workspaceWorktreesDirAuthored: loadedConfig.authoredWorktreesDir === true,
   });
   const arashiConfig = effectivePersonalConfig.config;
-  const t3Environment = await prepareEnvironment(arashiConfig.defaults?.t3);
   // 2. Discover repositories (child repos in reposDir)
   // Convert reposDir to absolute path since it may be relative (e.g., "./repos")
   const currentDir = context.executionPath;
@@ -2089,6 +2138,45 @@ export async function executeCreate(
       return [repository, plannedPath] as const;
     }),
   );
+  // Capture admission snapshot for the FINAL selected-repository parent plan (which accounts for
+  // any child-length maxPathLength shortening) BEFORE native preflight and BEFORE worktree creation.
+  let configuredPlannedCanonical: string | undefined;
+  let configuredAdmissionSnapshot: T3AdmissionSnapshot | undefined;
+  if (t3Request && !options.dryRun) {
+    const plannedParentPath = parentRepository
+      ? worktreePathPlan.get(parentRepository)?.path
+      : undefined;
+    if (!plannedParentPath) {
+      throw new T3HandoffError(
+        "T3_WORKSPACE_UNVERIFIED",
+        "Cannot determine planned coordinating parent worktree path before T3 preflight.",
+      );
+    }
+    configuredPlannedCanonical = await canonicalizePlannedPath(plannedParentPath);
+    try {
+      const commonDir = deps.t3?.resolveGitCommonDirectory
+        ? await deps.t3.resolveGitCommonDirectory(currentDir)
+        : await realpath(
+            resolve(
+              currentDir,
+              (await exec(["rev-parse", "--git-common-dir"], currentDir)).stdout.trim(),
+            ),
+          );
+      const plannedReceiptPath = t3ReceiptPathForCanonical(configuredPlannedCanonical, commonDir);
+      configuredAdmissionSnapshot = await captureAdmissionSnapshot(
+        plannedReceiptPath,
+        plannedReceiptPath,
+        deps.t3,
+      );
+    } catch (error) {
+      if (error instanceof T3HandoffError) throw error;
+      throw new T3HandoffError(
+        "T3_WORKSPACE_UNVERIFIED",
+        "Cannot capture T3 admission snapshot before preflight.",
+      );
+    }
+  }
+  const t3Environment = await prepareEnvironment(arashiConfig.defaults?.t3);
   const reusableWorktreePaths = new Set<string>();
   const plannedDestinations = new Set<string>();
   for (const [repository, plannedPath] of worktreePathPlan) {
@@ -2338,6 +2426,8 @@ export async function executeCreate(
         dryRun: options.dryRun === true,
         request: t3Request,
         workspacePath: parentWorktreePath,
+        expectedSnapshot: configuredAdmissionSnapshot,
+        plannedCanonicalWorkspace: configuredPlannedCanonical,
       });
       t3Handoff.navigation = await navigation(t3Handoff, options.t3Open === true);
     } catch (handoffError) {

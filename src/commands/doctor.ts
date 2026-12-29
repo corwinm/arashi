@@ -178,10 +178,20 @@ export const executeDoctor = async (
       if (options.json) writeJsonEnvelope(createJsonSuccessEnvelope("doctor", report));
       else {
         console.log("Checkout", JSON.stringify(report.workspace));
-        console.log(
-          report.locked ? "Locked. Preserve the lock and verify its owner." : "No lock observed.",
-          JSON.stringify(report.lockPath),
-        );
+        if (report.locked) {
+          const ownerSummary = report.lock.owner
+            ? ` (pid=${report.lock.owner.pid}, command=${report.lock.owner.command}, sameHost=${String(report.lock.owner.sameHost)})`
+            : "";
+          console.log(
+            `Locked [${report.lock.state}]${ownerSummary}. Preserve the lock and verify its owner.`,
+            JSON.stringify(report.lockPath),
+          );
+          if (report.lock.reset.suggestedCommand) {
+            console.log(`Suggested reset preview: ${report.lock.reset.suggestedCommand}`);
+          }
+        } else {
+          console.log("No lock observed.", JSON.stringify(report.lockPath));
+        }
         if (!report.receipts.length) console.log("No saved handoffs.");
         for (const receipt of report.receipts) console.log(JSON.stringify(receipt, null, 2));
       }

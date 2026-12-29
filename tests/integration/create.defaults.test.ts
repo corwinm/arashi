@@ -113,6 +113,9 @@ function baseDeps(overrides: Partial<CreateCommandDependencies> = {}): CreateCom
       workspaceRoot,
     }),
     resolveCurrentBranch: async () => "main",
+    t3: {
+      resolveGitCommonDirectory: async () => "/workspace/.git",
+    },
     ...overrides,
   };
 }

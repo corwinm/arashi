@@ -194,6 +194,7 @@ export async function switchFixture(roots: string[], options: { realWindowsAcl?:
 
     ...(process.platform === "win32" && !options.realWindowsAcl
       ? {
+          assertWindowsNotReparsePoint: async () => true,
           assertWindowsOwnerOnly: async () => true,
           setWindowsOwnerOnly: async () => {},
         }

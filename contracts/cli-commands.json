@@ -5344,6 +5344,297 @@
       }
     },
     {
+      "path": "t3",
+      "aliasPaths": [],
+      "description": "Manage explicit T3 Code handoff recovery",
+      "aliases": [],
+      "hidden": false,
+      "arguments": [],
+      "options": [
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "-h, --help",
+          "description": "display help for command",
+          "hidden": false,
+          "long": "--help",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": "-h",
+          "valueShape": "boolean",
+          "variadic": false
+        }
+      ],
+      "semantics": {
+        "json": {
+          "support": "unsupported",
+          "reason": "The t3 group delegates output to its subcommands."
+        },
+        "docs": {
+          "expectation": "required"
+        },
+        "skills": {
+          "expectation": "required"
+        },
+        "standalone": {
+          "support": "full"
+        },
+        "vscode": {
+          "expectation": "excluded",
+          "reason": "Targeted T3 handoff recovery is a terminal-owned workflow."
+        }
+      }
+    },
+    {
+      "path": "t3 reset",
+      "aliasPaths": [],
+      "description": "Explicitly clear one verified stale T3 handoff lock or targeted receipt",
+      "aliases": [],
+      "hidden": false,
+      "arguments": [],
+      "options": [
+        {
+          "candidateKind": "choice",
+          "choices": [
+            "duplicate-risk",
+            "invalid-receipt",
+            "legacy-reconciled",
+            "no-live-owner",
+            "reconciled-uncertain"
+          ],
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--acknowledge <reason>",
+          "description": "Explicitly attest the risk class for an elevated reset",
+          "hidden": false,
+          "long": "--acknowledge",
+          "required": true,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--create",
+          "description": "Target only the checkout's create receipt",
+          "hidden": false,
+          "long": "--create",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--expected-digest <sha256>",
+          "description": "Pin the exact SHA-256 digest of the target file (required for non-interactive elevated resets)",
+          "hidden": false,
+          "long": "--expected-digest",
+          "required": true,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--expected-lock-id <uuid>",
+          "description": "Pin the exact lockId UUID v4 when targeting --lock",
+          "hidden": false,
+          "long": "--expected-lock-id",
+          "required": true,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--intent <id>",
+          "description": "Target only one named switch intent receipt",
+          "hidden": false,
+          "long": "--intent",
+          "required": true,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--lock",
+          "description": "Target only the checkout's shared lock file",
+          "hidden": false,
+          "long": "--lock",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--path <existing-checkout>",
+          "description": "Select one existing registered Git checkout root",
+          "hidden": false,
+          "long": "--path",
+          "required": true,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--t3-base-dir <absolute-directory>",
+          "description": "Selected T3 profile directory (requires --t3-reconcile)",
+          "hidden": false,
+          "long": "--t3-base-dir",
+          "required": true,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--t3-cli <executable>",
+          "description": "T3 executable command or absolute path (requires --t3-reconcile)",
+          "hidden": false,
+          "long": "--t3-cli",
+          "required": true,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "required",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "--t3-reconcile",
+          "description": "Allow administrative T3 reads to verify receipt evidence before reset",
+          "hidden": false,
+          "long": "--t3-reconcile",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": null,
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "-h, --help",
+          "description": "display help for command",
+          "hidden": false,
+          "long": "--help",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": "-h",
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "-j, --json",
+          "description": "Output a structured JSON envelope",
+          "hidden": false,
+          "long": "--json",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": "-j",
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "-n, --dry-run",
+          "description": "Preview targeted reset eligibility without mutating files",
+          "hidden": false,
+          "long": "--dry-run",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": "-n",
+          "valueShape": "boolean",
+          "variadic": false
+        },
+        {
+          "conflicts": [],
+          "deprecated": false,
+          "flags": "-y, --yes",
+          "description": "Confirm targeted reset non-interactively",
+          "hidden": false,
+          "long": "--yes",
+          "required": false,
+          "optional": false,
+          "repeatable": false,
+          "semanticPolicyOwner": "structural",
+          "short": "-y",
+          "valueShape": "boolean",
+          "variadic": false
+        }
+      ],
+      "semantics": {
+        "json": {
+          "support": "full"
+        },
+        "docs": {
+          "expectation": "excluded",
+          "reason": "This subcommand is documented on the parent t3 command page."
+        },
+        "skills": {
+          "expectation": "required"
+        },
+        "standalone": {
+          "support": "full"
+        },
+        "vscode": {
+          "expectation": "excluded",
+          "reason": "Targeted T3 handoff recovery is a terminal-owned workflow."
+        }
+      }
+    },
+    {
       "path": "uninstall",
       "aliasPaths": [],
       "description": "Conservatively remove a proven Arashi installation",

@@ -3,11 +3,22 @@ import { launchT3Task } from "./t3-launch.ts";
 import { T3HandoffError } from "./t3-error.ts";
 export { T3HandoffError } from "./t3-error.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { chmod, lstat, open, mkdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { exec } from "./git.ts";
+import {
+  acquireTwoLayerCheckoutLock,
+  assertSameDevice,
+  defaultSetWindowsOwnerOnly,
+  defaultSyncDirectory,
+  ensureSafeDirectory,
+  incrementCheckoutGeneration,
+  MAX_RECEIPT_PARSE_BYTES,
+  readCheckoutGeneration,
+  readPlainFileBounded,
+  type T3LockCommand,
+  type T3LockStorageDeps,
+} from "./t3-lock.ts";
 import {
   dispatchSwitchT3Handoff,
   checkSwitchT3SiblingsForCreate,
@@ -16,7 +27,6 @@ import {
   type SwitchT3Descriptor,
 } from "./switch-t3-handoff.ts";
 import {
-  nativeChildEnvironment,
   receiptModel,
   receiptOptionId,
   identifier,
@@ -154,7 +164,12 @@ function createResult(receipt: T3HandoffReceipt): T3HandoffResult {
   return target ? { ...result, navigation: target } : result;
 }
 
-export interface T3HandoffDependencies extends T3NativeDependencies {
+export interface T3AdmissionSnapshot {
+  generation: number;
+  receipt: { exists: false } | { exists: true; identity: string; digest: string };
+}
+
+export interface T3HandoffDependencies extends T3NativeDependencies, T3LockStorageDeps {
   now?: () => Date;
   platform?: NodeJS.Platform;
   runProcess?: (
@@ -271,6 +286,31 @@ const resolveCommonDirectory = async (workspacePath: string): Promise<string> =>
   return realpath(absolute);
 };
 
+export const canonicalizePlannedPath = async (targetPath: string): Promise<string> => {
+  const normalized = resolve(targetPath);
+  const tail: string[] = [];
+  let cursor = normalized;
+  while (true) {
+    try {
+      const physical = await realpath(cursor);
+      return tail.length > 0 ? join(physical, ...tail.toReversed()) : physical;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const parent = dirname(cursor);
+      if (parent === cursor) return normalized;
+      tail.push(basename(cursor));
+      cursor = parent;
+    }
+  }
+};
+
+export const t3ReceiptPathForCanonical = (canonicalWorkspace: string, commonDir: string): string =>
+  join(
+    commonDir,
+    ".arashi-t3-handoffs",
+    `${createHash("sha256").update(canonicalWorkspace, "utf8").digest("hex")}.json`,
+  );
+
 export const t3ReceiptPath = async (
   workspacePath: string,
   dependencies: T3HandoffDependencies = {},
@@ -279,43 +319,57 @@ export const t3ReceiptPath = async (
   const common = await (dependencies.resolveGitCommonDirectory ?? resolveCommonDirectory)(
     canonical,
   );
-  return join(
-    common,
-    ".arashi-t3-handoffs",
-    `${createHash("sha256").update(canonical, "utf8").digest("hex")}.json`,
-  );
+  return t3ReceiptPathForCanonical(canonical, common);
 };
 
-const windowsAclSet = String.raw`
-$ErrorActionPreference = 'Stop'
-$target = $env:ARASHI_T3_RECEIPT_PATH
-$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$isDirectory = [System.IO.Directory]::Exists($target)
-$item = if ($isDirectory) { [System.IO.DirectoryInfo]::new($target) } else { [System.IO.FileInfo]::new($target) }
-$acl = $item.GetAccessControl()
-$acl.SetOwner($identity)
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
-$rights = [System.Security.AccessControl.FileSystemRights]::FullControl
-$inheritance = [System.Security.AccessControl.InheritanceFlags]::None
-if ($isDirectory) { $inheritance = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
-$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($identity, $rights, $inheritance, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
-$acl.AddAccessRule($rule)
-$item.SetAccessControl($acl)
-`;
-const execFileAsync = promisify(execFile);
-const setWindowsOwnerOnly = async (path: string): Promise<void> => {
-  await execFileAsync(
-    "powershell.exe",
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-EncodedCommand",
-      Buffer.from(windowsAclSet, "utf16le").toString("base64"),
-    ],
-    { env: nativeChildEnvironment({ ARASHI_T3_RECEIPT_PATH: path }) },
+export const captureAdmissionSnapshot = async (
+  createReceiptPath: string,
+  targetReceiptPath: string,
+  dependencies: T3HandoffDependencies = {},
+): Promise<T3AdmissionSnapshot> => {
+  // Capture checkout generation BEFORE observing the target receipt so any
+  // intervening dispatch or reset is guaranteed to advance generation.
+  const generation = await readCheckoutGeneration(createReceiptPath, dependencies);
+  const file = await readPlainFileBounded(
+    targetReceiptPath,
+    MAX_RECEIPT_PARSE_BYTES,
+    true,
+    dependencies,
   );
+  return {
+    generation,
+    receipt: file
+      ? { exists: true, identity: file.identity, digest: file.digest }
+      : { exists: false },
+  };
+};
+
+export const assertAdmissionSnapshotUnchanged = async (
+  createReceiptPath: string,
+  targetReceiptPath: string,
+  expected: T3AdmissionSnapshot | undefined,
+  dependencies: T3HandoffDependencies = {},
+): Promise<void> => {
+  if (!expected) return;
+  const currentGeneration = await readCheckoutGeneration(createReceiptPath, dependencies);
+  const currentFile = await readPlainFileBounded(
+    targetReceiptPath,
+    MAX_RECEIPT_PARSE_BYTES,
+    true,
+    dependencies,
+  );
+  const receiptMatches = expected.receipt.exists
+    ? currentFile !== null &&
+      currentFile.identity === expected.receipt.identity &&
+      currentFile.digest === expected.receipt.digest
+    : currentFile === null;
+  if (currentGeneration !== expected.generation || !receiptMatches) {
+    throw new T3HandoffError(
+      "T3_RECEIPT_CHANGED_CONCURRENTLY",
+      "Handoff state changed concurrently during preflight; inspect the checkout before retrying.",
+      { receiptPath: targetReceiptPath },
+    );
+  }
 };
 
 export const secureReceiptDirectory = async (
@@ -331,74 +385,55 @@ export const secureReceiptDirectory = async (
     );
   }
   if ((dependencies.platform ?? process.platform) === "win32") {
-    await (dependencies.setWindowsOwnerOnly ?? setWindowsOwnerOnly)(directory);
+    await (dependencies.setWindowsOwnerOnly ?? defaultSetWindowsOwnerOnly)(directory);
   } else {
     await chmod(directory, 0o700);
-    await (dependencies.syncDirectory ?? syncDirectory)(dirname(directory));
-  }
-};
-
-const syncDirectory = async (path: string): Promise<void> => {
-  const handle = await open(path, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
+    await (dependencies.syncDirectory ?? defaultSyncDirectory)(dirname(directory));
   }
 };
 
 export const acquireReceiptLock = async (
   receiptPath: string,
   dependencies: T3HandoffDependencies,
+  context: { command: T3LockCommand; intentId: string | null } = {
+    command: "create",
+    intentId: null,
+  },
 ): Promise<() => Promise<void>> => {
-  const directory = dirname(receiptPath);
-  await secureReceiptDirectory(directory, dependencies);
-  const lockPath = `${receiptPath}.lock`;
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    handle = await open(lockPath, "wx", 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      const existing = await readReceipt(receiptPath).catch(() => null);
-      const lockedResult = existing
-        ? {
-            ...createResult(existing),
-            status: "dispatching" as const,
-            dispatch: { status: "dispatching" as const },
-            retry: {
-              safe: false,
-              guidance: "Reconcile the exact workspace in T3 before removing a stale lock.",
-            },
-          }
-        : undefined;
-      throw new T3HandoffError(
-        "T3_HANDOFF_LOCKED",
-        "Another T3 handoff owns this exact workspace; reconcile its receipt before retrying.",
-        { lockPath, receiptPath },
-        lockedResult,
-      );
-    }
-    throw error;
-  }
-  try {
-    if ((dependencies.platform ?? process.platform) === "win32") {
-      await handle.close();
-      handle = undefined;
-      await (dependencies.setWindowsOwnerOnly ?? setWindowsOwnerOnly)(lockPath);
-    } else {
-      await handle.chmod(0o600);
-    }
-  } catch (error) {
-    await handle?.close().catch(() => undefined);
-    await rm(lockPath, { force: true }).catch(() => undefined);
-    throw error;
-  }
-  await handle?.close();
-  return async () => {
-    await (dependencies.removeReceiptLock ?? ((path: string) => rm(path, { force: true })))(
-      lockPath,
-    );
-  };
+  const acquired = await acquireTwoLayerCheckoutLock(
+    receiptPath,
+    {
+      command: context.command,
+      intentId: context.intentId,
+      onAlreadyLocked: async () => {
+        const existing = await readReceipt(receiptPath).catch(() => null);
+        const lockedResult = existing
+          ? {
+              ...createResult(existing),
+              status: "dispatching" as const,
+              dispatch: { status: "dispatching" as const },
+              retry: {
+                safe: false,
+                guidance: "Reconcile the exact workspace in T3 before removing a stale lock.",
+              },
+            }
+          : undefined;
+        throw new T3HandoffError(
+          "T3_HANDOFF_LOCKED",
+          "Another T3 handoff owns this exact workspace; reconcile its receipt before retrying.",
+          { lockPath: `${receiptPath}.lock`, receiptPath },
+          lockedResult,
+        );
+      },
+    },
+    dependencies,
+  );
+  return acquired.release;
+};
+
+const receiptRootFromAnyReceiptPath = (path: string): string => {
+  const dir = dirname(path);
+  return basename(dir).endsWith(".switch") ? dirname(dir) : dir;
 };
 
 export const persistReceipt = async (
@@ -414,7 +449,11 @@ export const persistReceipt = async (
   };
   const directory = dirname(path);
   await secureReceiptDirectory(directory, dependencies);
-  const temporary = join(directory, `.${randomUUID()}.tmp`);
+  const receiptRoot = receiptRootFromAnyReceiptPath(path);
+  const stagingDirectory = join(dirname(receiptRoot), ".arashi-t3-handoffs.staging");
+  await ensureSafeDirectory(stagingDirectory, dependencies);
+  await assertSameDevice(directory, stagingDirectory);
+  const temporary = join(stagingDirectory, `.${randomUUID()}.tmp`);
   await probe(1);
   const handle = await open(temporary, "wx", 0o600);
   try {
@@ -430,13 +469,13 @@ export const persistReceipt = async (
   }
   try {
     if ((dependencies.platform ?? process.platform) === "win32") {
-      await (dependencies.setWindowsOwnerOnly ?? setWindowsOwnerOnly)(temporary);
+      await (dependencies.setWindowsOwnerOnly ?? defaultSetWindowsOwnerOnly)(temporary);
     }
     await probe(4);
     await rename(temporary, path);
     await probe(5);
     if ((dependencies.platform ?? process.platform) !== "win32") {
-      await (dependencies.syncDirectory ?? syncDirectory)(directory);
+      await (dependencies.syncDirectory ?? defaultSyncDirectory)(directory);
     }
     await probe(6);
   } catch (error) {
@@ -530,6 +569,74 @@ const isT3HandoffReceipt = (value: unknown): value is T3HandoffReceipt => {
     typeof retry.guidance === "string" &&
     (error === null || (typeof error.code === "string" && typeof error.message === "string"))
   );
+};
+
+export const parseReceiptBytes = (bytes: Buffer, path: string): T3HandoffReceipt | null => {
+  let receipt: unknown;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    receipt = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isT3HandoffReceipt(receipt) || receipt.receiptPath !== path) {
+    return null;
+  }
+  return {
+    version: receipt.version,
+    ...(receipt.standaloneKey ? { standaloneKey: receipt.standaloneKey } : {}),
+    branch: receipt.branch,
+    createdAt: receipt.createdAt,
+    updatedAt: receipt.updatedAt,
+    status: receipt.status,
+    workspacePath: receipt.workspacePath,
+    permission: receipt.permission,
+    promptDigest: receipt.promptDigest,
+    receiptPath: receipt.receiptPath,
+    ...(receipt.version === 1
+      ? { bridgeVersion: receipt.bridgeVersion }
+      : {
+          adapter: "native" as const,
+          adapterVersion: receipt.adapterVersion,
+          ...(receipt.version === 2 && receipt.adapterVersion === "2" && receipt.preparation
+            ? {
+                preparation: {
+                  project: receipt.preparation.project,
+                  thread: receipt.preparation.thread,
+                },
+              }
+            : {}),
+          native: {
+            environmentId: receipt.native!.environmentId,
+            projectId: receipt.native!.projectId,
+            threadId: receipt.native!.threadId,
+            messageId: receipt.native!.messageId,
+            phase: receipt.native!.phase,
+          },
+          ...(receipt.selection
+            ? {
+                selection: {
+                  instanceId: receipt.selection.instanceId,
+                  model: receipt.selection.model,
+                  options: receipt.selection.options.map((option) => ({
+                    id: option.id,
+                    value: option.value,
+                  })),
+                },
+              }
+            : {}),
+        }),
+    environment: { id: receipt.environment.id, serverVersion: receipt.environment.serverVersion },
+    project: { id: receipt.project.id, title: null, created: receipt.project.created },
+    thread: { id: receipt.thread.id, title: null },
+    dispatch: { status: receipt.dispatch.status },
+    ui: { mode: "none", kind: "none", exactThread: false, status: "skipped" },
+    retry: {
+      safe: receipt.version === 2 && receipt.adapterVersion === "2" && receipt.retry.safe,
+      guidance:
+        "Reconcile the saved identifiers and submission phase before retrying. Legacy receipts require manual reconciliation.",
+    },
+  };
 };
 
 export const readReceipt = async (path: string): Promise<T3HandoffReceipt | null> => {
@@ -659,6 +766,8 @@ export const dispatchT3Handoff = async (input: {
   switch?: SwitchT3Descriptor;
   selected?: SwitchGitIdentity;
   requireReceipt?: boolean;
+  expectedSnapshot?: T3AdmissionSnapshot;
+  plannedCanonicalWorkspace?: string;
 }): Promise<T3HandoffResult> => {
   if (input.switch)
     return dispatchSwitchT3Handoff(input as typeof input & { switch: SwitchT3Descriptor });
@@ -666,6 +775,16 @@ export const dispatchT3Handoff = async (input: {
   const workspacePath = input.dryRun
     ? await realpath(input.workspacePath).catch(() => resolve(input.workspacePath))
     : await realpath(input.workspacePath);
+  if (
+    !input.dryRun &&
+    input.plannedCanonicalWorkspace &&
+    workspacePath !== input.plannedCanonicalWorkspace
+  ) {
+    throw new T3HandoffError(
+      "T3_WORKSPACE_CHANGED",
+      "The created checkout path diverged from the planned canonical workspace.",
+    );
+  }
   if (input.dryRun) {
     return {
       ...emptyResult({
@@ -689,9 +808,18 @@ export const dispatchT3Handoff = async (input: {
   // Prove existing protection before lock acquisition can repair the root ACL.
   // Repeat admission under the lock to retain the shared uncertainty barrier.
   await checkSwitchT3SiblingsForCreate(workspacePath, dependencies);
-  const releaseReceiptLock = await acquireReceiptLock(receiptPath, dependencies);
+  const releaseReceiptLock = await acquireReceiptLock(receiptPath, dependencies, {
+    command: "create",
+    intentId: null,
+  });
   const execute = async (): Promise<T3HandoffResult> => {
     await checkSwitchT3SiblingsForCreate(workspacePath, dependencies);
+    await assertAdmissionSnapshotUnchanged(
+      receiptPath,
+      receiptPath,
+      input.expectedSnapshot,
+      dependencies,
+    );
     const existing = await readReceipt(receiptPath);
     const standaloneKey = input.selected ? standaloneCheckoutKey(input.selected) : undefined;
     if (
@@ -806,9 +934,14 @@ export const dispatchT3Handoff = async (input: {
         guidance: "Reconcile saved identifiers before retrying; no blind resubmission.",
       },
     };
+    let generationIncremented = false;
     const save = async (): Promise<void> => {
       receipt.updatedAt = (dependencies.now ?? (() => new Date()))().toISOString();
       try {
+        if (!generationIncremented) {
+          await incrementCheckoutGeneration(receiptPath, dependencies);
+          generationIncremented = true;
+        }
         await persistReceipt(receiptPath, receipt, dependencies);
       } catch {
         throw new T3HandoffError(

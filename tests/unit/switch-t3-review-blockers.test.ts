@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { executeSwitch } from "../../src/commands/switch.ts";
 import { selectSwitchCandidate } from "../../src/core/switch.ts";
 import { dispatchT3Handoff, t3ReceiptPath } from "../../src/lib/t3-handoff.ts";
+import { defaultSetWindowsOwnerOnly } from "../../src/lib/t3-lock.ts";
 import { T3HandoffError } from "../../src/lib/t3-error.ts";
 import { switchT3PinnedSettings } from "../../src/lib/switch-t3-handoff.ts";
 import { acceptedHandoff, invokeSwitch, jsonDetails } from "../helpers/switch-t3-command.ts";
@@ -141,10 +142,20 @@ test.each(
 
 test.each([false, true])("retained lock reports exact lockPath json=%s", async (json) => {
   const lockPath = (await t3ReceiptPath(f.input.workspacePath)) + ".lock";
-  await mkdir(join(f.input.switch!.selectedGitIdentity.commonDirectory, ".arashi-t3-handoffs"), {
+  const receiptDir = join(
+    f.input.switch!.selectedGitIdentity.commonDirectory,
+    ".arashi-t3-handoffs",
+  );
+  await mkdir(receiptDir, {
     mode: 0o700,
   });
+  if (process.platform === "win32") {
+    await defaultSetWindowsOwnerOnly(receiptDir);
+  }
   await writeFile(lockPath, "retained owner", { mode: 0o600 });
+  if (process.platform === "win32") {
+    await defaultSetWindowsOwnerOnly(lockPath);
+  }
   const out = await invokeSwitch("executor", f.input.workspacePath, {
     path: true,
     t3: "Task",

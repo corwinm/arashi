@@ -1,11 +1,12 @@
 import { launchT3Task } from "./t3-launch.ts";
-import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import { exec } from "./git.ts";
-import { assertWindowsOwnerOnlyAcl } from "./delete-transaction.ts";
 import { T3HandoffError } from "./t3-error.ts";
 import {
   acquireReceiptLock,
+  assertAdmissionSnapshotUnchanged,
+  parseReceiptBytes,
   persistReceipt,
   readReceipt,
   secureReceiptDirectory,
@@ -13,18 +14,22 @@ import {
   t3ReceiptPath,
 } from "./t3-handoff.ts";
 import type {
+  T3AdmissionSnapshot,
   T3HandoffDependencies,
   T3HandoffReceipt,
   T3HandoffRequest,
   T3HandoffResult,
 } from "./t3-handoff.ts";
 import {
-  identifier,
-  receiptOptionId,
-  nativeChildEnvironment,
-  record,
-  withVerifiedT3Session,
-} from "./t3-native.ts";
+  assertSafePlainEntry,
+  incrementCheckoutGeneration,
+  inspectLockState,
+  MAX_RECEIPT_PARSE_BYTES,
+  readCheckoutGeneration,
+  readPlainFileBounded,
+  validateSidecarDirectoriesIfPresent,
+} from "./t3-lock.ts";
+import { identifier, receiptOptionId, record, withVerifiedT3Session } from "./t3-native.ts";
 import type { T3NativeEnvironment } from "./t3-native.ts";
 import { randomUUID } from "node:crypto";
 import { validateT3Settings, type T3Settings } from "./t3-settings.ts";
@@ -65,6 +70,7 @@ interface Input {
   workspacePath: string;
   dependencies?: T3HandoffDependencies;
   switch: SwitchT3Descriptor;
+  expectedSnapshot?: T3AdmissionSnapshot;
 }
 const failure = (code: string, message: string, result?: T3HandoffResult): never => {
   throw new T3HandoffError(code, message, {}, result);
@@ -140,38 +146,16 @@ async function plain(
   ownerOnly = false,
   dependencies: T3HandoffDependencies = {},
 ) {
-  const info = await metadata(path);
-  if (!info) {
-    return false;
-  }
-  let protectedEntry = true;
-  if (ownerOnly) {
-    if ((dependencies.platform ?? process.platform) === "win32") {
-      try {
-        protectedEntry = await (
-          dependencies.assertWindowsOwnerOnly ??
-          ((target: string) => assertWindowsOwnerOnlyAcl(target, nativeChildEnvironment()))
-        )(path);
-      } catch {
-        protectedEntry = false;
-      }
-    } else {
-      protectedEntry = (info.mode & 0o077) === 0;
-    }
-  }
-  if (
-    info.isSymbolicLink() ||
-    (directory ? !info.isDirectory() : !info.isFile()) ||
-    !protectedEntry
-  ) {
-    failure(
-      "T3_RECEIPT_UNSAFE",
-      "Receipt storage has unsafe protection or entries. Back up and reconcile this exact checkout before retrying.",
-    );
-  }
-  return true;
+  const checked = await assertSafePlainEntry(
+    path,
+    directory ? "directory" : "file",
+    ownerOnly,
+    dependencies,
+  );
+  return checked.exists;
 }
-async function validateRoot(createPath: string, dependencies: T3HandoffDependencies) {
+export async function validateReceiptRoot(createPath: string, dependencies: T3HandoffDependencies) {
+  await validateSidecarDirectoriesIfPresent(createPath, dependencies);
   const root = dirname(createPath);
   if (!(await plain(root, true, true, dependencies))) {
     return;
@@ -179,11 +163,11 @@ async function validateRoot(createPath: string, dependencies: T3HandoffDependenc
   for (const name of await readdir(root)) {
     const path = join(root, name);
     if (/^[a-f0-9]{64}\.switch$/u.test(name)) {
-      await plain(path, true);
+      await plain(path, true, true, dependencies);
       continue;
     }
     if (/^[a-f0-9]{64}\.json(?:\.lock)?$/u.test(name)) {
-      await plain(path, false);
+      await plain(path, false, false, dependencies);
       continue;
     }
     failure(
@@ -192,6 +176,7 @@ async function validateRoot(createPath: string, dependencies: T3HandoffDependenc
     );
   }
 }
+const validateRoot = validateReceiptRoot;
 const nativeFields = (value: unknown) => {
   const v = record(value);
   return (
@@ -291,18 +276,187 @@ function validSavedIdentity(value: unknown) {
     ) && [saved.device, saved.inode].every((n) => typeof n === "string" && /^-?\d+$/u.test(n))
   );
 }
-async function switchReceipts(
+export function parseAndValidateSwitchReceiptBytes(
+  bytes: Buffer,
+  options: {
+    path: string;
+    fileName: string;
+    workspace: string;
+    identity: SwitchGitIdentity;
+    mode: "admission" | "inspection";
+  },
+): SwitchReceipt {
+  const { path, fileName: name, workspace, identity, mode } = options;
+  let value: SwitchReceipt;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    value = JSON.parse(text);
+  } catch {
+    failure(
+      "T3_RECEIPT_INVALID",
+      "Switch receipt is unreadable or corrupt; preserve and reconcile it.",
+    );
+  }
+  const native = record(value!.native),
+    preparation = record(value!.preparation);
+  if (
+    value!.version !== 3 ||
+    value!.command !== "switch" ||
+    typeof value!.intentId !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(value!.intentId) ||
+    name !== key(value!.intentId) + ".json" ||
+    value!.receiptPath !== path ||
+    value!.workspacePath !== workspace ||
+    !validSavedIdentity(value!.selectedGitIdentity) ||
+    (mode === "admission" && !sameIdentity(value!.selectedGitIdentity, identity)) ||
+    !["1", "2"].includes(value!.adapterVersion!) ||
+    !nativeFields(native) ||
+    typeof preparation.project !== "string" ||
+    !["not-attempted", "requesting", "confirmed"].includes(preparation.project) ||
+    typeof preparation.thread !== "string" ||
+    !["not-attempted", "requesting", "confirmed"].includes(preparation.thread) ||
+    !["dispatching", "succeeded", "failed", "indeterminate"].includes(value!.status) ||
+    !["approval-required", "auto-accept-edits", "full-access"].includes(value!.permission) ||
+    typeof value!.promptDigest !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value!.promptDigest) ||
+    !value!.environment ||
+    !value!.project ||
+    !value!.thread ||
+    !value!.dispatch ||
+    !["dispatching", "succeeded", "failed", "indeterminate"].includes(value!.dispatch.status) ||
+    typeof value!.environment.serverVersion !== "string" ||
+    typeof value!.createdAt !== "string" ||
+    typeof value!.updatedAt !== "string" ||
+    !value!.pinnedSettings ||
+    !value!.requestedSettings ||
+    !value!.provenance ||
+    typeof value!.branch !== "string" ||
+    typeof value!.repository !== "string"
+  ) {
+    failure(
+      "T3_RECEIPT_INVALID",
+      "Switch receipt literal, key, schema or checkout identity does not match. Preserve and reconcile it before retrying.",
+    );
+  }
+  if (
+    value!.selection &&
+    (!identifier(value!.selection.instanceId) ||
+      !(
+        typeof value!.selection.model === "string" &&
+        value!.selection.model.trim() &&
+        !/\p{Cc}/u.test(value!.selection.model)
+      ) ||
+      !Array.isArray(value!.selection.options) ||
+      !value!.selection.options.every(
+        (option) =>
+          option &&
+          receiptOptionId(option.id) &&
+          (typeof option.value === "string" ||
+            typeof option.value === "boolean" ||
+            (typeof option.value === "number" && Number.isFinite(option.value))),
+      ))
+  ) {
+    failure("T3_RECEIPT_INVALID", "Switch receipt selection is invalid.");
+  }
+  try {
+    validateT3Settings(value!.pinnedSettings, "Saved T3 settings");
+  } catch {
+    failure(
+      "T3_RECEIPT_INVALID",
+      "Saved T3 settings have an invalid schema. Preserve and reconcile the receipt.",
+    );
+  }
+  if (
+    !strings(value!.requestedSettings, [
+      "baseDir",
+      "cli",
+      "provider",
+      "model",
+      "effort",
+      "permission",
+    ]) ||
+    !strings(
+      value!.provenance,
+      ["baseDir", "cli", "provider", "model", "effort"],
+      ["cli", "workspace", "user", "native"],
+    )
+  )
+    failure(
+      "T3_RECEIPT_INVALID",
+      "Saved setting provenance has an invalid schema. Preserve and reconcile the receipt.",
+    );
+  if (
+    value!.environment.id !== value!.native!.environmentId ||
+    (value!.project.id !== null && value!.project.id !== value!.native!.projectId) ||
+    (value!.thread.id !== null && value!.thread.id !== value!.native!.threadId)
+  )
+    failure(
+      "T3_RECEIPT_INVALID",
+      "Saved identifiers have conflicting evidence. Preserve and reconcile the receipt.",
+    );
+  const progressed = native.phase === "submitting" || native.phase === "accepted";
+  const success =
+    value!.status === "succeeded" ||
+    value!.dispatch.status === "succeeded" ||
+    native.phase === "accepted";
+  if (
+    (value!.adapterVersion === "2" &&
+      ((native.phase === "preparing" && preparation.thread !== "not-attempted") ||
+        (native.phase === "submitting" && preparation.thread !== "requesting"))) ||
+    (value!.project.created !== null && typeof value!.project.created !== "boolean") ||
+    (preparation.project === "confirmed" && value!.project.id !== native.projectId) ||
+    (preparation.project !== "confirmed" && value!.project.id !== null) ||
+    (preparation.thread !== "not-attempted" && preparation.project !== "confirmed") ||
+    (preparation.thread === "confirmed" && value!.thread.id !== native.threadId) ||
+    (preparation.thread !== "confirmed" && value!.thread.id !== null) ||
+    (progressed &&
+      (preparation.project !== "confirmed" ||
+        (preparation.thread !== "confirmed" &&
+          !(
+            value!.adapterVersion === "2" &&
+            native.phase === "submitting" &&
+            preparation.thread === "requesting"
+          )) ||
+        !value!.selection)) ||
+    (success &&
+      !(
+        value!.status === "succeeded" &&
+        value!.dispatch.status === "succeeded" &&
+        native.phase === "accepted"
+      )) ||
+    ((value!.status === "indeterminate" || value!.dispatch.status === "indeterminate") &&
+      !(
+        value!.status === "indeterminate" &&
+        value!.dispatch.status === "indeterminate" &&
+        (native.phase === "submitting" || preparation.project === "requesting")
+      ))
+  ) {
+    failure(
+      "T3_RECEIPT_INVALID",
+      "Saved preparation and dispatch evidence is contradictory. Preserve and reconcile the receipt.",
+    );
+  }
+  return projectReceipt(value!);
+}
+
+interface SwitchReceiptWithDigest {
+  receipt: SwitchReceipt;
+  digest: string;
+}
+
+async function switchReceiptsWithDigests(
   workspace: string,
   createPath: string,
   identity: SwitchGitIdentity,
   dependencies: T3HandoffDependencies,
   mode: "admission" | "inspection" = "admission",
-): Promise<SwitchReceipt[]> {
+  skipFileName?: string,
+): Promise<SwitchReceiptWithDigest[]> {
   const directory = createPath.slice(0, -5) + ".switch";
   if (!(await plain(directory, true, true, dependencies))) {
     return [];
   }
-  const receipts: SwitchReceipt[] = [];
+  const results: SwitchReceiptWithDigest[] = [];
   for (const name of await readdir(directory)) {
     const path = join(directory, name);
     if (
@@ -314,151 +468,38 @@ async function switchReceipts(
         "Unknown or unsafe switch receipt entry. Preserve storage and reconcile before retrying.",
       );
     }
-    let value: SwitchReceipt;
-    try {
-      value = JSON.parse(await readFile(path, "utf8"));
-    } catch {
-      failure(
+    if (skipFileName && name === skipFileName) {
+      continue;
+    }
+    const file = await readPlainFileBounded(path, MAX_RECEIPT_PARSE_BYTES, true, dependencies);
+    if (!file || file.oversized || !file.bytes) {
+      throw new T3HandoffError(
         "T3_RECEIPT_INVALID",
         "Switch receipt is unreadable or corrupt; preserve and reconcile it.",
       );
     }
-    const native = record(value!.native),
-      preparation = record(value!.preparation);
-    if (
-      value!.version !== 3 ||
-      value!.command !== "switch" ||
-      typeof value!.intentId !== "string" ||
-      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(value!.intentId) ||
-      name !== key(value!.intentId) + ".json" ||
-      value!.receiptPath !== path ||
-      value!.workspacePath !== workspace ||
-      !validSavedIdentity(value!.selectedGitIdentity) ||
-      (mode === "admission" && !sameIdentity(value!.selectedGitIdentity, identity)) ||
-      !["1", "2"].includes(value!.adapterVersion!) ||
-      !nativeFields(native) ||
-      typeof preparation.project !== "string" ||
-      !["not-attempted", "requesting", "confirmed"].includes(preparation.project) ||
-      typeof preparation.thread !== "string" ||
-      !["not-attempted", "requesting", "confirmed"].includes(preparation.thread) ||
-      !["dispatching", "succeeded", "failed", "indeterminate"].includes(value!.status) ||
-      !["approval-required", "auto-accept-edits", "full-access"].includes(value!.permission) ||
-      typeof value!.promptDigest !== "string" ||
-      !/^[a-f0-9]{64}$/u.test(value!.promptDigest) ||
-      !value!.environment ||
-      !value!.project ||
-      !value!.thread ||
-      !value!.dispatch ||
-      !["dispatching", "succeeded", "failed", "indeterminate"].includes(value!.dispatch.status) ||
-      typeof value!.environment.serverVersion !== "string" ||
-      typeof value!.createdAt !== "string" ||
-      typeof value!.updatedAt !== "string" ||
-      !value!.pinnedSettings ||
-      !value!.requestedSettings ||
-      !value!.provenance ||
-      typeof value!.branch !== "string" ||
-      typeof value!.repository !== "string"
-    ) {
-      failure(
-        "T3_RECEIPT_INVALID",
-        "Switch receipt literal, key, schema or checkout identity does not match. Preserve and reconcile it before retrying.",
-      );
-    }
-    if (
-      value!.selection &&
-      (!identifier(value!.selection.instanceId) ||
-        !(
-          typeof value!.selection.model === "string" &&
-          value!.selection.model.trim() &&
-          !/\p{Cc}/u.test(value!.selection.model)
-        ) ||
-        !Array.isArray(value!.selection.options) ||
-        !value!.selection.options.every(
-          (option) =>
-            option &&
-            receiptOptionId(option.id) &&
-            (typeof option.value === "string" ||
-              typeof option.value === "boolean" ||
-              (typeof option.value === "number" && Number.isFinite(option.value))),
-        ))
-    ) {
-      failure("T3_RECEIPT_INVALID", "Switch receipt selection is invalid.");
-    }
-    try {
-      validateT3Settings(value!.pinnedSettings, "Saved T3 settings");
-    } catch {
-      failure(
-        "T3_RECEIPT_INVALID",
-        "Saved T3 settings have an invalid schema. Preserve and reconcile the receipt.",
-      );
-    }
-    if (
-      !strings(value!.requestedSettings, [
-        "baseDir",
-        "cli",
-        "provider",
-        "model",
-        "effort",
-        "permission",
-      ]) ||
-      !strings(
-        value!.provenance,
-        ["baseDir", "cli", "provider", "model", "effort"],
-        ["cli", "workspace", "user", "native"],
-      )
-    )
-      failure(
-        "T3_RECEIPT_INVALID",
-        "Saved setting provenance has an invalid schema. Preserve and reconcile the receipt.",
-      );
-    if (
-      value!.environment.id !== value!.native!.environmentId ||
-      (value!.project.id !== null && value!.project.id !== value!.native!.projectId) ||
-      (value!.thread.id !== null && value!.thread.id !== value!.native!.threadId)
-    )
-      failure(
-        "T3_RECEIPT_INVALID",
-        "Saved identifiers have conflicting evidence. Preserve and reconcile the receipt.",
-      );
-    const progressed = native.phase === "submitting" || native.phase === "accepted";
-    const success =
-      value!.status === "succeeded" ||
-      value!.dispatch.status === "succeeded" ||
-      native.phase === "accepted";
-    if (
-      (value!.adapterVersion === "2" &&
-        ((native.phase === "preparing" && preparation.thread !== "not-attempted") ||
-          (native.phase === "submitting" && preparation.thread !== "requesting"))) ||
-      (value!.project.created !== null && typeof value!.project.created !== "boolean") ||
-      (preparation.project === "confirmed" && value!.project.id !== native.projectId) ||
-      (preparation.project !== "confirmed" && value!.project.id !== null) ||
-      (preparation.thread !== "not-attempted" && preparation.project !== "confirmed") ||
-      (preparation.thread === "confirmed" && value!.thread.id !== native.threadId) ||
-      (preparation.thread !== "confirmed" && value!.thread.id !== null) ||
-      (progressed &&
-        (preparation.project !== "confirmed" ||
-          (preparation.thread !== "confirmed" &&
-            !(
-              value!.adapterVersion === "2" &&
-              native.phase === "submitting" &&
-              preparation.thread === "requesting"
-            )) ||
-          !value!.selection)) ||
-      (success &&
-        !(
-          value!.status === "succeeded" &&
-          value!.dispatch.status === "succeeded" &&
-          native.phase === "accepted"
-        ))
-    ) {
-      failure(
-        "T3_RECEIPT_INVALID",
-        "Saved preparation and dispatch evidence is contradictory. Preserve and reconcile the receipt.",
-      );
-    }
-    receipts.push(projectReceipt(value!));
+    const receipt = parseAndValidateSwitchReceiptBytes(file.bytes, {
+      path,
+      fileName: name,
+      workspace,
+      identity,
+      mode,
+    });
+    results.push({ receipt, digest: file.digest });
   }
-  return receipts;
+  return results;
+}
+
+async function switchReceipts(
+  workspace: string,
+  createPath: string,
+  identity: SwitchGitIdentity,
+  dependencies: T3HandoffDependencies,
+  mode: "admission" | "inspection" = "admission",
+): Promise<SwitchReceipt[]> {
+  return (await switchReceiptsWithDigests(workspace, createPath, identity, dependencies, mode)).map(
+    (entry) => entry.receipt,
+  );
 }
 const accepted = (receipt: SwitchReceipt) =>
   receipt.status === "succeeded" &&
@@ -516,8 +557,16 @@ function checkSwitchT3IntentTarget(
     );
   }
 }
-/** Read-only admission hint; final admission and identity checks repeat under the dispatch lock. */
-export async function switchT3PinnedSettings(
+export interface SwitchT3AdmissionResult {
+  snapshot: T3AdmissionSnapshot;
+  pinned?: { settings: T3Settings; result: T3HandoffResult };
+}
+
+/**
+ * Read-only admission hint + first-read generation/receipt snapshot;
+ * final admission, generation, snapshot, and identity checks repeat under the dispatch lock.
+ */
+export async function switchT3Admission(
   workspace: string,
   intent: string,
   dependencies: T3HandoffDependencies = {},
@@ -527,26 +576,67 @@ export async function switchT3PinnedSettings(
     promptDigest: string;
     explicitSettings: Record<string, string>;
   },
-): Promise<{ settings: T3Settings; result: T3HandoffResult } | undefined> {
+): Promise<SwitchT3AdmissionResult> {
   const create = await t3ReceiptPath(workspace, dependencies);
-  if (await metadata(create + ".lock")) {
+  // Capture checkout generation BEFORE the first receipt-dependent admission read!
+  const generation = await readCheckoutGeneration(create, dependencies);
+  await validateRoot(create, dependencies);
+  const lockInfo = await inspectLockState(create, dependencies);
+  if (lockInfo.state !== "absent") {
     throw new T3HandoffError(
       "T3_HANDOFF_LOCKED",
       "Another handoff owns this exact checkout. Reconcile owner termination and saved native evidence before manual lock removal.",
       { lockPath: create + ".lock" },
     );
   }
-  await validateRoot(create, dependencies);
-  const receipts = await switchReceipts(
-    await realpath(workspace),
-    create,
-    await switchGitIdentity(workspace),
-    dependencies,
-  );
-  checkBlockingSwitchIntent(receipts, intent);
-  const saved = receipts.find((receipt) => receipt.intentId === intent);
+  const canonicalWorkspace = await realpath(workspace);
+  const gitIdentity = await switchGitIdentity(workspace);
+  const targetFileName = key(intent) + ".json";
+  const targetReceiptPath = join(create.slice(0, -5) + ".switch", targetFileName);
+  // Observe the target receipt file ONCE and parse from the exact same bytes so the
+  // admission snapshot and pinned settings are bound to the exact single observation.
+  const switchDir = create.slice(0, -5) + ".switch";
+  const switchDirExists = await plain(switchDir, true, true, dependencies);
+  const targetFile = switchDirExists
+    ? await readPlainFileBounded(targetReceiptPath, MAX_RECEIPT_PARSE_BYTES, true, dependencies)
+    : null;
+  let saved: SwitchReceipt | undefined;
+  if (targetFile) {
+    if (targetFile.oversized || !targetFile.bytes) {
+      throw new T3HandoffError(
+        "T3_RECEIPT_INVALID",
+        "Switch receipt is unreadable or corrupt; preserve and reconcile it.",
+      );
+    }
+    saved = parseAndValidateSwitchReceiptBytes(targetFile.bytes, {
+      path: targetReceiptPath,
+      fileName: targetFileName,
+      workspace: canonicalWorkspace,
+      identity: gitIdentity,
+      mode: "admission",
+    });
+  }
+  const siblings = switchDirExists
+    ? (
+        await switchReceiptsWithDigests(
+          canonicalWorkspace,
+          create,
+          gitIdentity,
+          dependencies,
+          "admission",
+          targetFileName,
+        )
+      ).map((entry) => entry.receipt)
+    : [];
+  checkBlockingSwitchIntent(siblings, intent);
+  const snapshot: T3AdmissionSnapshot = {
+    generation,
+    receipt: targetFile
+      ? { exists: true, identity: targetFile.identity, digest: targetFile.digest }
+      : { exists: false },
+  };
   if (!saved) {
-    return undefined;
+    return { snapshot };
   }
   if (requested) {
     checkSwitchT3IntentTarget(saved, requested);
@@ -571,7 +661,21 @@ export async function switchT3PinnedSettings(
       }
     }
   }
-  return { result: publicResult(saved), settings: saved.pinnedSettings };
+  return { snapshot, pinned: { result: publicResult(saved), settings: saved.pinnedSettings } };
+}
+
+export async function switchT3PinnedSettings(
+  workspace: string,
+  intent: string,
+  dependencies: T3HandoffDependencies = {},
+  requested?: {
+    branch: string;
+    repository: string;
+    promptDigest: string;
+    explicitSettings: Record<string, string>;
+  },
+): Promise<{ settings: T3Settings; result: T3HandoffResult } | undefined> {
+  return (await switchT3Admission(workspace, intent, dependencies, requested)).pinned;
 }
 const publicResult = (receipt: SwitchReceipt): T3HandoffResult => {
   const {
@@ -602,12 +706,25 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
   const createPath = await t3ReceiptPath(workspace, dependencies);
   // Admission must prove existing protection before any ACL repair can hide it.
   await validateRoot(createPath, dependencies);
-  const release = await acquireReceiptLock(createPath, dependencies);
+  const release = await acquireReceiptLock(createPath, dependencies, {
+    command: "switch",
+    intentId: input.switch.intentId,
+  });
   let result: T3HandoffResult | undefined;
   let failureOutcome: unknown;
   const run = async () => {
     await validateRoot(createPath, dependencies);
     await revalidateSwitchGitIdentity(workspace, input.switch.selectedGitIdentity, input.branch);
+    const receiptPath = join(
+      createPath.slice(0, -5) + ".switch",
+      key(input.switch.intentId) + ".json",
+    );
+    await assertAdmissionSnapshotUnchanged(
+      createPath,
+      receiptPath,
+      input.expectedSnapshot,
+      dependencies,
+    );
     const legacy = await readReceipt(createPath);
     if (
       legacy &&
@@ -669,10 +786,6 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
         );
       }
     }
-    const receiptPath = join(
-      createPath.slice(0, -5) + ".switch",
-      key(input.switch.intentId) + ".json",
-    );
     await secureReceiptDirectory(dirname(receiptPath), dependencies);
     const now = (dependencies.now ?? (() => new Date()))().toISOString();
     const receipt: SwitchReceipt = existing ?? {
@@ -716,9 +829,14 @@ export async function dispatchSwitchT3Handoff(input: Input): Promise<T3HandoffRe
       requestedSettings: { ...input.environment.settings, ...input.switch.explicitSettings },
       provenance: { ...input.switch.provenance },
     };
+    let generationIncremented = false;
     const save = async (stage: string) => {
       receipt.updatedAt = (dependencies.now ?? (() => new Date()))().toISOString();
       try {
+        if (!generationIncremented) {
+          await incrementCheckoutGeneration(createPath, dependencies);
+          generationIncremented = true;
+        }
         await persistReceipt(receiptPath, receipt, dependencies, stage);
       } catch {
         throw new T3HandoffError(
@@ -818,30 +936,49 @@ export async function readHandoffNamespace(workspace: string, dependencies: T3Ha
   const identity = await switchGitIdentity(workspace);
   const path = await t3ReceiptPath(workspace, dependencies);
   await validateRoot(path, dependencies);
-  const create = await readReceipt(path);
-  if (create && create.workspacePath !== workspace)
-    failure("T3_RECEIPT_INVALID", "Mismatched create checkout.");
-  const switches = await switchReceipts(workspace, path, identity, dependencies, "inspection");
+  const createFile = await readPlainFileBounded(path, MAX_RECEIPT_PARSE_BYTES, true, dependencies);
+  let create: T3HandoffReceipt | null = null;
+  if (createFile) {
+    if (createFile.oversized || !createFile.bytes) {
+      throw new T3HandoffError("T3_RECEIPT_INVALID", "Create receipt is unreadable or corrupt.");
+    }
+    create = parseReceiptBytes(createFile.bytes, path);
+    if (!create) {
+      throw new T3HandoffError("T3_RECEIPT_INVALID", "Create receipt has an invalid schema.");
+    }
+    if (create.workspacePath !== workspace) {
+      throw new T3HandoffError("T3_RECEIPT_INVALID", "Mismatched create checkout.");
+    }
+  }
+  const switches = await switchReceiptsWithDigests(
+    workspace,
+    path,
+    identity,
+    dependencies,
+    "inspection",
+  );
   const lockPath = path + ".lock";
   return {
     identity,
     lockPath,
     locked: Boolean(await metadata(lockPath)),
     entries: [
-      ...(create
+      ...(create && createFile
         ? [
             {
               intent: null,
               receipt: create,
+              digest: createFile.digest,
               checkoutMatches: create.standaloneKey
                 ? create.standaloneKey === standaloneCheckoutKey(identity)
                 : null,
             },
           ]
         : []),
-      ...switches.map((receipt) => ({
+      ...switches.map(({ receipt, digest }) => ({
         intent: receipt.intentId,
         receipt,
+        digest,
         checkoutMatches: sameIdentity(receipt.selectedGitIdentity, identity),
       })),
     ],

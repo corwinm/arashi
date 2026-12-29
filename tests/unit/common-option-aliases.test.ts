@@ -33,6 +33,7 @@ const expectedCommonAliases: Record<string, Record<string, string>> = {
   status: { "--group": "-g", "--json": "-j", "--only": "-o", "--verbose": "-v" },
   switch: { "--json": "-j" },
   sync: { "--group": "-g", "--json": "-j", "--only": "-o", "--verbose": "-v" },
+  "t3 reset": { "--dry-run": "-n", "--json": "-j" },
   uninstall: { "--dry-run": "-n" },
   update: { "--dry-run": "-n", "--json": "-j" },
 };
