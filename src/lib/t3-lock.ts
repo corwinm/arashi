@@ -212,10 +212,17 @@ interface WindowsAclWorkerResponse {
   error?: string;
 }
 
+interface RefableHandle {
+  ref?: () => void;
+  unref?: () => void;
+  _handle?: { ref?: () => void; unref?: () => void };
+}
+
 class WindowsAclWorker {
   #child: ChildProcess | null = null;
   #buffer = "";
   #nextId = 1;
+  #idleTimer: ReturnType<typeof setTimeout> | null = null;
   #pending = new Map<
     number,
     {
@@ -224,6 +231,73 @@ class WindowsAclWorker {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
+
+  #setPipeHandlesReferenced(referenced: boolean): void {
+    const child = this.#child;
+    if (!child) return;
+    const toggle = (stream: unknown) => {
+      if (!stream || typeof stream !== "object") return;
+      const candidate = stream as RefableHandle;
+      if (referenced) {
+        candidate.ref?.();
+        candidate._handle?.ref?.();
+      } else {
+        candidate.unref?.();
+        candidate._handle?.unref?.();
+      }
+    };
+    toggle(child.stdin);
+    toggle(child.stdout);
+  }
+
+  #scheduleIdleCloseIfEmpty(): void {
+    if (this.#pending.size > 0) return;
+    this.#setPipeHandlesReferenced(false);
+    if (this.#idleTimer) {
+      clearTimeout(this.#idleTimer);
+    }
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = null;
+      if (this.#pending.size === 0) {
+        this.close();
+      }
+    }, 1500);
+    this.#idleTimer.unref?.();
+  }
+
+  close(): void {
+    if (this.#idleTimer) {
+      clearTimeout(this.#idleTimer);
+      this.#idleTimer = null;
+    }
+    const child = this.#child;
+    this.#child = null;
+    this.#buffer = "";
+    for (const [id, waiter] of this.#pending) {
+      clearTimeout(waiter.timer);
+      this.#pending.delete(id);
+      waiter.reject(new Error("Windows ACL helper closed."));
+    }
+    if (!child) return;
+    try {
+      child.stdin?.end();
+      child.stdin?.destroy();
+    } catch {
+      // ignore teardown errors
+    }
+    try {
+      child.stdout?.destroy();
+    } catch {
+      // ignore teardown errors
+    }
+    try {
+      if (child.exitCode === null && !child.killed) {
+        child.kill();
+      }
+    } catch {
+      // ignore teardown errors
+    }
+  }
 
   #ensureChild(): ChildProcess {
     if (this.#child && this.#child.exitCode === null && !this.#child.killed) {
@@ -258,6 +332,7 @@ class WindowsAclWorker {
             if (waiter) {
               clearTimeout(waiter.timer);
               this.#pending.delete(parsed.id);
+              this.#scheduleIdleCloseIfEmpty();
               waiter.resolve(parsed);
             }
           } catch {
@@ -268,6 +343,10 @@ class WindowsAclWorker {
       }
     });
     const failAll = (reason: string) => {
+      if (this.#idleTimer) {
+        clearTimeout(this.#idleTimer);
+        this.#idleTimer = null;
+      }
       for (const [id, waiter] of this.#pending) {
         clearTimeout(waiter.timer);
         this.#pending.delete(id);
@@ -280,15 +359,22 @@ class WindowsAclWorker {
     child.on("error", () => failAll("Windows ACL helper could not be started."));
     child.on("exit", () => failAll("Windows ACL helper exited unexpectedly."));
     this.#child = child;
+    this.#setPipeHandlesReferenced(false);
     return child;
   }
 
   request(op: "set" | "probe" | "reparse", targetPath: string): Promise<WindowsAclWorkerResponse> {
+    if (this.#idleTimer) {
+      clearTimeout(this.#idleTimer);
+      this.#idleTimer = null;
+    }
     const child = this.#ensureChild();
+    this.#setPipeHandlesReferenced(true);
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.#pending.delete(id)) {
+          this.#scheduleIdleCloseIfEmpty();
           reject(new Error("Windows ACL helper timed out."));
         }
       }, 15_000);
@@ -297,6 +383,7 @@ class WindowsAclWorker {
       child.stdin?.write(`${JSON.stringify({ id, op, path: targetPath })}\n`, (err) => {
         if (err && this.#pending.delete(id)) {
           clearTimeout(timer);
+          this.#scheduleIdleCloseIfEmpty();
           reject(err);
         }
       });
@@ -365,6 +452,11 @@ let sharedWindowsAclWorker: WindowsAclWorker | null = null;
 const getWindowsAclWorker = (): WindowsAclWorker => {
   sharedWindowsAclWorker ??= new WindowsAclWorker();
   return sharedWindowsAclWorker;
+};
+
+export const closeWindowsAclWorker = (): void => {
+  sharedWindowsAclWorker?.close();
+  sharedWindowsAclWorker = null;
 };
 
 export const defaultSetWindowsOwnerOnly = async (targetPath: string): Promise<void> => {

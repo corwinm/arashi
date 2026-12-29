@@ -1167,6 +1167,9 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
     const shortenedCanonical = await canonicalizePlannedPath(shortenedParentPath);
     const commonDir = dirname(dirname(await t3ReceiptPath(workspaceRoot)));
     const expectedReceiptPath = t3ReceiptPathForCanonical(shortenedCanonical, commonDir);
+    // Give the shortened candidate a distinct checkout generation (1 vs 0 on parentOnlyPlan)
+    // so the test fails if admission captures a snapshot from the unshortened parent-only path!
+    await incrementCheckoutGeneration(expectedReceiptPath, f.dependencies);
 
     let capturedExpectedPath: string | null = null;
     await expect(
@@ -1214,7 +1217,8 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
           }),
           dispatchT3Handoff: async (input) => {
             capturedExpectedPath = input.workspacePath;
-            expect(input.expectedSnapshot).toEqual({ generation: 0, receipt: { exists: false } });
+            expect(input.plannedCanonicalWorkspace).toBe(shortenedCanonical);
+            expect(input.expectedSnapshot).toEqual({ generation: 1, receipt: { exists: false } });
             return {
               adapter: "native",
               adapterVersion: "2",
@@ -1266,5 +1270,37 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
       ),
     ).resolves.toBe(0);
     expect(capturedExpectedPath).toBe(shortenedParentPath);
+  });
+
+  test("emitT3ResetCliParseError maps only CommanderError to INVALID_OPTIONS and preserves non-Commander runtime failures as T3_RESET_FAILED", async () => {
+    const { CommanderError } = await import("commander");
+    const { emitT3ResetCliParseError } = await import("../../src/commands/t3.ts");
+
+    const parseOut: string[] = [];
+    const parseExit = emitT3ResetCliParseError(
+      ["--path", "/repo", "--lock", "--json", "--unknown"],
+      new CommanderError(1, "commander.unknownOption", "error: unknown option '--unknown'"),
+      { writeStdout: (s) => parseOut.push(s), writeStderr: () => undefined },
+    );
+    expect(parseExit).toBe(2);
+    expect(JSON.parse(parseOut.join("\n"))).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_OPTIONS" },
+    });
+
+    const runtimeOut: string[] = [];
+    const runtimeExit = emitT3ResetCliParseError(
+      ["--path", "/repo", "--lock", "--json"],
+      new Error("prompt stream broken"),
+      { writeStdout: (s) => runtimeOut.push(s), writeStderr: () => undefined },
+    );
+    expect(runtimeExit).toBe(1);
+    expect(JSON.parse(runtimeOut.join("\n"))).toMatchObject({
+      ok: false,
+      error: {
+        code: "T3_RESET_FAILED",
+        message: "prompt stream broken",
+      },
+    });
   });
 });

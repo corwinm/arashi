@@ -7,6 +7,7 @@ import {
 } from "../lib/json-output.ts";
 import { confirm as promptConfirm, type PromptOutcome } from "../lib/prompts.ts";
 import { T3HandoffError } from "../lib/t3-error.ts";
+import { closeWindowsAclWorker } from "../lib/t3-lock.ts";
 import { preflightT3Native } from "../lib/t3-native.ts";
 import { validateT3Settings } from "../lib/t3-settings.ts";
 import {
@@ -280,36 +281,41 @@ export const executeT3Reset = async (
   const interactive = !json && stdinIsTTY && stdoutIsTTY;
   const askConfirm = hooks.confirm ?? promptConfirm;
 
-  const outcome = await runT3Reset({
-    path: pathOpt.value,
-    target,
-    dryRun: options.dryRun === true,
-    json,
-    yes: options.yes === true,
-    interactive,
-    acknowledge: acknowledgeOpt.value as T3ResetAcknowledgeReason | undefined,
-    expectedDigest: expectedDigestOpt.value,
-    expectedLockId: expectedLockIdOpt.value,
-    prepareReconcileEnvironment,
-    dependencies: hooks.dependencies,
-    confirm: async (summary) => {
-      writeStdout(
-        `Reset target: ${summary.targetKind}${summary.intentId ? ` (${summary.intentId})` : ""} on ${JSON.stringify(summary.workspace)}`,
-      );
-      writeStdout(`Observed classification: ${summary.classification}`);
-      if (summary.digest) writeStdout(`Digest: ${summary.digest}`);
-      if (summary.targetKind !== "lock") {
+  let outcome: T3ResetOutcome;
+  try {
+    outcome = await runT3Reset({
+      path: pathOpt.value,
+      target,
+      dryRun: options.dryRun === true,
+      json,
+      yes: options.yes === true,
+      interactive,
+      acknowledge: acknowledgeOpt.value as T3ResetAcknowledgeReason | undefined,
+      expectedDigest: expectedDigestOpt.value,
+      expectedLockId: expectedLockIdOpt.value,
+      prepareReconcileEnvironment,
+      dependencies: hooks.dependencies,
+      confirm: async (summary) => {
         writeStdout(
-          "Note: Ensure no older Arashi processes (v1.46.0 or earlier, pre-two-layer locking) are running against this repository before resetting a receipt.",
+          `Reset target: ${summary.targetKind}${summary.intentId ? ` (${summary.intentId})` : ""} on ${JSON.stringify(summary.workspace)}`,
         );
-      }
-      if (summary.requiredAcknowledge) {
-        writeStdout(`Acknowledged risk: ${summary.requiredAcknowledge}`);
-      }
-      const promptOutcome = await askConfirm(`Clear this T3 ${summary.targetKind} state?`, false);
-      return promptOutcome.status === "ok" && promptOutcome.value === true;
-    },
-  });
+        writeStdout(`Observed classification: ${summary.classification}`);
+        if (summary.digest) writeStdout(`Digest: ${summary.digest}`);
+        if (summary.targetKind !== "lock") {
+          writeStdout(
+            "Note: Ensure no older Arashi processes (v1.46.0 or earlier, pre-two-layer locking) are running against this repository before resetting a receipt.",
+          );
+        }
+        if (summary.requiredAcknowledge) {
+          writeStdout(`Acknowledged risk: ${summary.requiredAcknowledge}`);
+        }
+        const promptOutcome = await askConfirm(`Clear this T3 ${summary.targetKind} state?`, false);
+        return promptOutcome.status === "ok" && promptOutcome.value === true;
+      },
+    });
+  } finally {
+    closeWindowsAclWorker();
+  }
 
   return emitOutcome(outcome, json, writeStdout, writeStderr, customStdout);
 };
@@ -415,22 +421,29 @@ export const emitT3ResetCliParseError = (
   error: unknown,
   hooks: Pick<T3ResetExecutionHooks, "writeStdout" | "writeStderr"> = {},
 ): number => {
-  if (error instanceof CommanderError && error.exitCode === ZERO) {
+  const isCommanderError = error instanceof CommanderError;
+  if (isCommanderError && error.exitCode === ZERO) {
     return ZERO;
   }
   const json = argvRequestsJson(argv);
   const customStdout = hooks.writeStdout !== undefined;
   const writeStdout = hooks.writeStdout ?? ((text: string) => console.log(text));
   const writeStderr = hooks.writeStderr ?? ((text: string) => console.error(text));
-  // Screen raw parser arguments so supplied unknown options/values cannot echo canaries.
-  const message =
-    "Invalid or incomplete options for `aw t3 reset`. Run `aw t3 reset --help` for supported flags.";
+  // Screen raw Commander parse errors so supplied unknown options/values cannot echo canaries,
+  // while preserving non-Commander runtime failures as T3_RESET_FAILED (exit 1).
+  const code = isCommanderError ? "INVALID_OPTIONS" : "T3_RESET_FAILED";
+  const exitCode = isCommanderError ? USAGE_EXIT_CODE : 1;
+  const message = isCommanderError
+    ? "Invalid or incomplete options for `aw t3 reset`. Run `aw t3 reset --help` for supported flags."
+    : error instanceof Error && error.message.trim().length > 0
+      ? error.message
+      : "Unexpected error during T3 reset.";
   return emitOutcome(
     {
       ok: false,
-      exitCode: USAGE_EXIT_CODE,
+      exitCode,
       error: {
-        code: "INVALID_OPTIONS",
+        code,
         message,
         details: {
           mutationOutcome: "unchanged",
