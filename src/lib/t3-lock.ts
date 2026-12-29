@@ -12,6 +12,7 @@ import {
   stat,
   type FileHandle,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { T3HandoffError } from "./t3-error.ts";
@@ -261,7 +262,7 @@ class WindowsAclWorker {
       if (this.#pending.size === 0) {
         this.close();
       }
-    }, 1500);
+    }, 10_000);
     this.#idleTimer.unref?.();
   }
 
@@ -313,6 +314,7 @@ class WindowsAclWorker {
         Buffer.from(windowsAclWorkerScript, "utf16le").toString("base64"),
       ],
       {
+        cwd: tmpdir(),
         env: windowsPowerShellEnv(),
         stdio: ["pipe", "pipe", "ignore"],
       },
@@ -377,7 +379,7 @@ class WindowsAclWorker {
           this.#scheduleIdleCloseIfEmpty();
           reject(new Error("Windows ACL helper timed out."));
         }
-      }, 15_000);
+      }, 30_000);
       timer.unref?.();
       this.#pending.set(id, { resolve, reject, timer });
       child.stdin?.write(`${JSON.stringify({ id, op, path: targetPath })}\n`, (err) => {
@@ -972,6 +974,7 @@ class NodeBunLockBridge {
       return this.#child;
     }
     const child = spawn("bun", ["-e", NODE_BUN_LOCK_HELPER_SCRIPT], {
+      cwd: tmpdir(),
       env: nativeChildEnvironment(),
       stdio: ["pipe", "pipe", "ignore"],
     });
