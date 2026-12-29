@@ -1875,54 +1875,6 @@ export async function executeCreate(
     workspaceWorktreesDirAuthored: loadedConfig.authoredWorktreesDir === true,
   });
   const arashiConfig = effectivePersonalConfig.config;
-  const executionPathIsGitRepo = await detectGitRepository(context.executionPath);
-  let configuredPlannedCanonical: string | undefined;
-  let configuredAdmissionSnapshot: T3AdmissionSnapshot | undefined;
-  if (t3Request && !options.dryRun && executionPathIsGitRepo) {
-    const metaStub = {
-      defaultBranch: "main",
-      hasSetupScript: false,
-      name: basename(context.executionPath),
-      path: context.executionPath,
-    };
-    const parentPlan = await resolveWorktreePathPlan(
-      [metaStub],
-      branchName,
-      arashiConfig,
-      metaStub,
-    );
-    const plannedParentPath = parentPlan.get(metaStub)?.path;
-    if (!plannedParentPath) {
-      throw new T3HandoffError(
-        "T3_WORKSPACE_UNVERIFIED",
-        "Cannot determine planned coordinating parent worktree path before T3 preflight.",
-      );
-    }
-    configuredPlannedCanonical = await canonicalizePlannedPath(plannedParentPath);
-    try {
-      const commonDir = deps.t3?.resolveGitCommonDirectory
-        ? await deps.t3.resolveGitCommonDirectory(context.executionPath)
-        : await realpath(
-            resolve(
-              context.executionPath,
-              (await exec(["rev-parse", "--git-common-dir"], context.executionPath)).stdout.trim(),
-            ),
-          );
-      const plannedReceiptPath = t3ReceiptPathForCanonical(configuredPlannedCanonical, commonDir);
-      configuredAdmissionSnapshot = await captureAdmissionSnapshot(
-        plannedReceiptPath,
-        plannedReceiptPath,
-        deps.t3,
-      );
-    } catch (error) {
-      if (error instanceof T3HandoffError) throw error;
-      throw new T3HandoffError(
-        "T3_WORKSPACE_UNVERIFIED",
-        "Cannot capture T3 admission snapshot before preflight.",
-      );
-    }
-  }
-  const t3Environment = await prepareEnvironment(arashiConfig.defaults?.t3);
   // 2. Discover repositories (child repos in reposDir)
   // Convert reposDir to absolute path since it may be relative (e.g., "./repos")
   const currentDir = context.executionPath;
@@ -1971,7 +1923,7 @@ export async function executeCreate(
   let parentRepository: (typeof allRepositories)[number] | null = null;
 
   // Check if current directory is a git repository (meta-repo)
-  if (executionPathIsGitRepo) {
+  if (await detectGitRepository(currentDir)) {
     // Meta-repo detected - add it at the beginning so it's processed first
 
     // Detect default branch
@@ -1997,12 +1949,6 @@ export async function executeCreate(
     throw new T3HandoffError(
       "T3_PARENT_WORKSPACE_REQUIRED",
       "T3 handoff requires the coordinating parent repository to be included in create.",
-    );
-  }
-  if (t3Request && !options.dryRun && !configuredAdmissionSnapshot) {
-    throw new T3HandoffError(
-      "T3_WORKSPACE_UNVERIFIED",
-      "Cannot proceed with T3 handoff without a verified pre-preflight admission snapshot.",
     );
   }
 
@@ -2192,6 +2138,45 @@ export async function executeCreate(
       return [repository, plannedPath] as const;
     }),
   );
+  // Capture admission snapshot for the FINAL selected-repository parent plan (which accounts for
+  // any child-length maxPathLength shortening) BEFORE native preflight and BEFORE worktree creation.
+  let configuredPlannedCanonical: string | undefined;
+  let configuredAdmissionSnapshot: T3AdmissionSnapshot | undefined;
+  if (t3Request && !options.dryRun) {
+    const plannedParentPath = parentRepository
+      ? worktreePathPlan.get(parentRepository)?.path
+      : undefined;
+    if (!plannedParentPath) {
+      throw new T3HandoffError(
+        "T3_WORKSPACE_UNVERIFIED",
+        "Cannot determine planned coordinating parent worktree path before T3 preflight.",
+      );
+    }
+    configuredPlannedCanonical = await canonicalizePlannedPath(plannedParentPath);
+    try {
+      const commonDir = deps.t3?.resolveGitCommonDirectory
+        ? await deps.t3.resolveGitCommonDirectory(currentDir)
+        : await realpath(
+            resolve(
+              currentDir,
+              (await exec(["rev-parse", "--git-common-dir"], currentDir)).stdout.trim(),
+            ),
+          );
+      const plannedReceiptPath = t3ReceiptPathForCanonical(configuredPlannedCanonical, commonDir);
+      configuredAdmissionSnapshot = await captureAdmissionSnapshot(
+        plannedReceiptPath,
+        plannedReceiptPath,
+        deps.t3,
+      );
+    } catch (error) {
+      if (error instanceof T3HandoffError) throw error;
+      throw new T3HandoffError(
+        "T3_WORKSPACE_UNVERIFIED",
+        "Cannot capture T3 admission snapshot before preflight.",
+      );
+    }
+  }
+  const t3Environment = await prepareEnvironment(arashiConfig.defaults?.t3);
   const reusableWorktreePaths = new Set<string>();
   const plannedDestinations = new Set<string>();
   for (const [repository, plannedPath] of worktreePathPlan) {

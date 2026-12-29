@@ -46,11 +46,14 @@ describe("t3-process-identity", () => {
     expect(compareProcessStartTimes("untagged-123", "untagged-123")).toBe("incomparable");
   });
 
-  test("captures Linux host provenance with immutable boot_id and pid namespace", async () => {
+  test("captures Linux host provenance with immutable machine-id, boot_id, and pid namespace", async () => {
     const prov = await currentHostProvenance({
       platform: "linux",
       hostname: () => "build-box",
       readText: async (path: string) => {
+        if (path === "/etc/machine-id") {
+          return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        }
         if (path === "/proc/sys/kernel/random/boot_id") {
           return "11111111-2222-4333-8444-555555555555\n";
         }
@@ -70,6 +73,9 @@ describe("t3-process-identity", () => {
       platform: "linux",
       hostname: () => "build-box",
       readText: async (path: string) => {
+        if (path === "/etc/machine-id") {
+          return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        }
         if (path === "/proc/sys/kernel/random/boot_id") {
           return "11111111-2222-4333-8444-555555555555\n";
         }
@@ -78,9 +84,48 @@ describe("t3-process-identity", () => {
       readLink: async () => "pid:[4026539999]",
     });
     expect(otherNs.hostId).not.toBe(prov.hostId);
+
+    // Two distinct Linux hosts with identical hostname + PID namespace but different /etc/machine-id
+    // MUST produce distinct hostIds so a different boot_id never misclassifies foreign-host as owner-dead.
+    const otherHost = await currentHostProvenance({
+      platform: "linux",
+      hostname: () => "build-box",
+      readText: async (path: string) => {
+        if (path === "/etc/machine-id") {
+          return "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n";
+        }
+        if (path === "/proc/sys/kernel/random/boot_id") {
+          return "99999999-2222-4333-8444-555555555555\n";
+        }
+        throw new Error(`unexpected read: ${path}`);
+      },
+      readLink: async () => "pid:[4026531836]",
+    });
+    expect(otherHost.provenanceComplete).toBe(true);
+    expect(otherHost.hostId).not.toBe(prov.hostId);
+
+    // Same Linux host after reboot (same machine-id + hostname + PID namespace, new boot_id)
+    // retains the same hostId and changes only bootId.
+    const sameHostRebooted = await currentHostProvenance({
+      platform: "linux",
+      hostname: () => "build-box",
+      readText: async (path: string) => {
+        if (path === "/etc/machine-id") {
+          return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        }
+        if (path === "/proc/sys/kernel/random/boot_id") {
+          return "99999999-2222-4333-8444-555555555555\n";
+        }
+        throw new Error(`unexpected read: ${path}`);
+      },
+      readLink: async () => "pid:[4026531836]",
+    });
+    expect(sameHostRebooted.provenanceComplete).toBe(true);
+    expect(sameHostRebooted.hostId).toBe(prov.hostId);
+    expect(sameHostRebooted.bootId).not.toBe(prov.bootId);
   });
 
-  test("Linux provenance marks incomplete when pid namespace or boot_id is unavailable or malformed", async () => {
+  test("Linux provenance marks incomplete when machine-id, pid namespace, or boot_id is unavailable or malformed", async () => {
     const prov = await currentHostProvenance({
       platform: "linux",
       hostname: () => "container-a",
@@ -97,20 +142,50 @@ describe("t3-process-identity", () => {
     const badBoot = await currentHostProvenance({
       platform: "linux",
       hostname: () => "container-a",
-      readText: async () => "not-a-valid-boot-uuid-000000000000000000\n",
+      readText: async (path: string) => {
+        if (path === "/etc/machine-id") return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        return "not-a-valid-boot-uuid-000000000000000000\n";
+      },
       readLink: async () => "pid:[4026531836]",
     });
     expect(badBoot.bootId).toBeNull();
     expect(badBoot.provenanceComplete).toBe(false);
+
+    const zeroMachineId = await currentHostProvenance({
+      platform: "linux",
+      hostname: () => "container-a",
+      readText: async (path: string) => {
+        if (path === "/etc/machine-id" || path === "/var/lib/dbus/machine-id") {
+          return "00000000000000000000000000000000\n";
+        }
+        if (path === "/proc/sys/kernel/random/boot_id") {
+          return "11111111-2222-4333-8444-555555555555\n";
+        }
+        throw new Error(`unexpected read: ${path}`);
+      },
+      readLink: async () => "pid:[4026531836]",
+    });
+    expect(zeroMachineId.provenanceComplete).toBe(false);
   });
 
-  test("macOS provenance sets bootId to null and ps fallback forces TZ=UTC LC_ALL=C", async () => {
+  test("macOS provenance binds hostId to IOPlatformUUID, sets bootId to null, and ps fallback forces TZ=UTC LC_ALL=C", async () => {
     const prov = await currentHostProvenance({
       platform: "darwin",
       hostname: () => "mac-dev",
+      execCommand: async () => ({
+        stdout: '    "IOPlatformUUID" = "11111111-2222-4333-8444-555555555555"\n',
+        stderr: "",
+      }),
     });
     expect(prov.provenanceComplete).toBe(true);
     expect(prov.bootId).toBeNull();
+
+    const missingUuid = await currentHostProvenance({
+      platform: "darwin",
+      hostname: () => "mac-dev",
+      execCommand: async () => ({ stdout: "", stderr: "" }),
+    });
+    expect(missingUuid.provenanceComplete).toBe(false);
 
     let seenEnv: NodeJS.ProcessEnv | undefined;
     const start = await captureProcessStartTime(1234, {
@@ -125,7 +200,7 @@ describe("t3-process-identity", () => {
     expect(start).toBe(`darwin-ps-sec:${Math.floor(Date.UTC(2026, 11, 28, 18, 15, 30) / 1000)}`);
   });
 
-  test("Windows process start probe passes ARASHI_T3_TARGET_PID instead of $pid and leaves bootId null", async () => {
+  test("Windows process start probe passes ARASHI_T3_TARGET_PID instead of $pid and binds hostId to MachineGuid", async () => {
     let seenArgs: readonly string[] = [];
     let seenEnv: NodeJS.ProcessEnv | undefined;
     const start = await captureProcessStartTime(5678, {
@@ -148,9 +223,22 @@ describe("t3-process-identity", () => {
     const prov = await currentHostProvenance({
       platform: "win32",
       hostname: () => "win-box",
+      execCommand: async () => ({
+        stdout: "    MachineGuid    REG_SZ    11111111-2222-4333-8444-555555555555\r\n",
+        stderr: "",
+      }),
     });
     expect(prov.provenanceComplete).toBe(true);
     expect(prov.bootId).toBeNull();
+
+    const missingGuid = await currentHostProvenance({
+      platform: "win32",
+      hostname: () => "win-box",
+      execCommand: async () => {
+        throw new Error("reg failed");
+      },
+    });
+    expect(missingGuid.provenanceComplete).toBe(false);
   });
 
   test("probeProcessAlive distinguishes alive, dead, and unverified", async () => {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import {
   chmod,
@@ -13,6 +13,7 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { T3HandoffError } from "./t3-error.ts";
 import { nativeChildEnvironment } from "./t3-native.ts";
 import {
@@ -24,6 +25,8 @@ import {
   SHA256_HEX_RE,
   type T3ProcessIdentityDeps,
 } from "./t3-process-identity.ts";
+
+const execFileAsync = promisify(execFile);
 
 export const MAX_LOCK_PARSE_BYTES = 16 * 1024;
 export const MAX_RECEIPT_PARSE_BYTES = 1024 * 1024;
@@ -301,6 +304,63 @@ class WindowsAclWorker {
   }
 }
 
+// One-shot PowerShell scripts retained for non-Windows simulated `deps.platform = "win32"` tests.
+const windowsAclSetScriptOneShot = String.raw`
+$ErrorActionPreference = 'Stop'
+$target = $env:ARASHI_T3_RECEIPT_PATH
+$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$isDirectory = [System.IO.Directory]::Exists($target)
+$item = if ($isDirectory) { [System.IO.DirectoryInfo]::new($target) } else { [System.IO.FileInfo]::new($target) }
+$acl = $item.GetAccessControl()
+$acl.SetOwner($identity)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
+$rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+$inheritance = [System.Security.AccessControl.InheritanceFlags]::None
+if ($isDirectory) { $inheritance = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
+$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($identity, $rights, $inheritance, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
+$acl.AddAccessRule($rule)
+$item.SetAccessControl($acl)
+`;
+
+const windowsAclProbeScriptOneShot = String.raw`
+$ErrorActionPreference = 'Stop'
+$target = $env:ARASHI_T3_RECEIPT_PATH
+$item = Get-Item -LiteralPath $target -Force
+$reparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+$acl = Get-Acl -LiteralPath $target
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$access = @($acl.Access | ForEach-Object {
+  @{ identity = $_.IdentityReference.Translate($sidType).Value; type = $_.AccessControlType.ToString() }
+})
+@{
+  owner = $acl.GetOwner($sidType).Value
+  currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  protected = $acl.AreAccessRulesProtected
+  reparse = $reparse
+  access = $access
+} | ConvertTo-Json -Compress -Depth 3
+`;
+
+const runWindowsPowerShellOneShot = async (script: string, targetPath: string): Promise<string> => {
+  const env = nativeChildEnvironment({ ARASHI_T3_RECEIPT_PATH: targetPath }, "win32");
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") delete env[key];
+  }
+  const { stdout } = await execFileAsync(
+    "powershell.exe",
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      Buffer.from(script, "utf16le").toString("base64"),
+    ],
+    { env, encoding: "utf8" },
+  );
+  return stdout;
+};
+
 let sharedWindowsAclWorker: WindowsAclWorker | null = null;
 const getWindowsAclWorker = (): WindowsAclWorker => {
   sharedWindowsAclWorker ??= new WindowsAclWorker();
@@ -308,6 +368,10 @@ const getWindowsAclWorker = (): WindowsAclWorker => {
 };
 
 export const defaultSetWindowsOwnerOnly = async (targetPath: string): Promise<void> => {
+  if (process.platform !== "win32") {
+    await runWindowsPowerShellOneShot(windowsAclSetScriptOneShot, targetPath);
+    return;
+  }
   const res = await getWindowsAclWorker().request("set", targetPath);
   if (!res.ok) {
     throw new T3HandoffError(
@@ -319,7 +383,16 @@ export const defaultSetWindowsOwnerOnly = async (targetPath: string): Promise<vo
 
 export const defaultAssertWindowsOwnerOnly = async (targetPath: string): Promise<boolean> => {
   try {
-    const parsed = await getWindowsAclWorker().request("probe", targetPath);
+    const parsed: WindowsAclWorkerResponse =
+      process.platform !== "win32"
+        ? {
+            id: 0,
+            ok: true,
+            ...(JSON.parse(
+              await runWindowsPowerShellOneShot(windowsAclProbeScriptOneShot, targetPath),
+            ) as Record<string, unknown>),
+          }
+        : await getWindowsAclWorker().request("probe", targetPath);
     if (!parsed.ok) return false;
     const accessList = Array.isArray(parsed.access)
       ? parsed.access

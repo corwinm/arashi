@@ -299,6 +299,80 @@ export const captureProcessStartTime = async (
   return null;
 };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const HEX32_RE = /^[0-9a-f]{32}$/iu;
+const ALL_ZEROS_RE = /^[0-]+$/u;
+
+const normalizeStableMachineId = (raw: string): string | null => {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || ALL_ZEROS_RE.test(trimmed)) return null;
+  if (HEX32_RE.test(trimmed) || UUID_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+};
+
+let cachedNativeMachineId: Promise<string | null> | null = null;
+
+const readMachineId = async (
+  platform: NodeJS.Platform,
+  deps: T3ProcessIdentityDeps,
+): Promise<string | null> => {
+  const useCache =
+    deps.platform === undefined && deps.readText === undefined && deps.execCommand === undefined;
+  const compute = async (): Promise<string | null> => {
+    const readText = deps.readText ?? ((path: string) => readFile(path, "utf8"));
+    const run = deps.execCommand ?? defaultExec;
+
+    if (platform === "linux") {
+      for (const candidate of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+        try {
+          const parsed = normalizeStableMachineId(await readText(candidate));
+          if (parsed) return parsed;
+        } catch {
+          // Try next standard machine-id path.
+        }
+      }
+      return null;
+    }
+
+    if (platform === "darwin") {
+      try {
+        const { stdout } = await run("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], {
+          env: nativeChildEnvironment({}, "darwin"),
+          timeout: 3000,
+        });
+        const match = /"IOPlatformUUID"\s*=\s*"([^"]+)"/u.exec(stdout);
+        return match?.[1] ? normalizeStableMachineId(match[1]) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    if (platform === "win32") {
+      try {
+        const { stdout } = await run(
+          "reg.exe",
+          ["query", String.raw`HKLM\SOFTWARE\Microsoft\Cryptography`, "/v", "MachineGuid"],
+          { env: nativeChildEnvironment({}, "win32"), timeout: 3000 },
+        );
+        const match = /MachineGuid\s+REG_SZ\s+([0-9a-f-]+)/iu.exec(stdout);
+        return match?.[1] ? normalizeStableMachineId(match[1]) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    return null;
+  };
+
+  if (!useCache) {
+    return await compute();
+  }
+  cachedNativeMachineId ??= compute();
+  return await cachedNativeMachineId;
+};
+
 export const currentHostProvenance = async (
   deps: T3ProcessIdentityDeps = {},
 ): Promise<HostProvenance> => {
@@ -306,6 +380,7 @@ export const currentHostProvenance = async (
   const host = (deps.hostname ?? osHostname)().trim();
   const readText = deps.readText ?? ((path: string) => readFile(path, "utf8"));
   const readSymbolic = deps.readLink ?? ((path: string) => readlink(path));
+  const machineId = await readMachineId(platform, deps);
 
   if (platform === "linux") {
     let namespaceTarget = "";
@@ -323,29 +398,29 @@ export const currentHostProvenance = async (
     let bootId: string | null = null;
     try {
       const rawBoot = (await readText("/proc/sys/kernel/random/boot_id")).trim();
-      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(rawBoot)) {
+      if (UUID_RE.test(rawBoot)) {
         bootId = sha256Hex(rawBoot.toLowerCase());
       }
     } catch {
       bootId = null;
     }
 
-    const hostId = sha256Hex(`${platform}\0${host}\0${namespaceTarget}`);
+    const hostId = sha256Hex(`${platform}\0${host}\0${machineId ?? ""}\0${namespaceTarget}`);
     return {
       platform,
       hostId,
       bootId,
-      provenanceComplete: Boolean(host) && namespaceOk && bootId !== null,
+      provenanceComplete: Boolean(host) && machineId !== null && namespaceOk && bootId !== null,
     };
   }
 
   // On macOS and Windows, bootId is intentionally null (no NTP-adjustable or sampled estimates).
-  const hostId = sha256Hex(`${platform}\0${host}\0`);
+  const hostId = sha256Hex(`${platform}\0${host}\0${machineId ?? ""}\0`);
   return {
     platform,
     hostId,
     bootId: null,
-    provenanceComplete: Boolean(host),
+    provenanceComplete: Boolean(host) && machineId !== null,
   };
 };
 

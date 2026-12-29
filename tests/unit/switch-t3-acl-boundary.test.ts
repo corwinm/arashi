@@ -22,6 +22,8 @@ vi.mock("node:child_process", async (importOriginal) => {
         stdout: JSON.stringify({
           owner: "fixture-owner",
           currentUser: "fixture-owner",
+          protected: true,
+          reparse: false,
           access: [{ identity: "fixture-owner", type: "Allow" }],
         }),
       };

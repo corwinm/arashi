@@ -1106,4 +1106,165 @@ describe("aw t3 reset receipt matrix, risk floor, failure accounting, and ABA pr
     ).rejects.toMatchObject({ code: "T3_RECEIPT_CHANGED_CONCURRENTLY" });
     expect(f.commands).toHaveLength(0);
   });
+
+  test("argvRequestsJson skips option values so --path -- still sees --json and --intent -j does not trigger JSON", async () => {
+    const { argvRequestsJson } = await import("../../src/commands/t3.ts");
+    expect(argvRequestsJson(["--path", "--", "--lock", "--json", "--unknown"])).toBe(true);
+    expect(argvRequestsJson(["--path", "/repo", "--intent", "-j", "--unknown"])).toBe(false);
+    expect(argvRequestsJson(["--path", "--json", "--lock", "--unknown"])).toBe(false);
+    expect(argvRequestsJson(["--path", "/repo", "--lock", "-nj", "--unknown"])).toBe(true);
+    expect(argvRequestsJson(["--path", "/repo", "--", "--json"])).toBe(false);
+  });
+
+  test("configured executeCreate captures admission snapshot for the final shortened parent path (matching child maxPathLength)", async () => {
+    const { executeCreate } = await import("../../src/commands/create.ts");
+    const { canonicalizePlannedPath, t3ReceiptPathForCanonical } =
+      await import("../../src/lib/t3-handoff.ts");
+    const { calculateWorktreePathPlan } = await import("../../src/core/worktree.ts");
+
+    const f = await switchFixture(roots);
+    const workspaceRoot = f.input.workspacePath;
+    const childPath = join(workspaceRoot, "repos", "very-long-child-repository-name");
+    await mkdir(childPath, { recursive: true });
+    const branchName = "feature/very-long-branch-name-that-triggers-shortening";
+
+    const parentRepo = {
+      defaultBranch: "main",
+      hasSetupScript: false,
+      name: "meta",
+      path: workspaceRoot,
+    };
+    const childRepo = {
+      defaultBranch: "main",
+      hasSetupScript: false,
+      name: "very-long-child-repository-name",
+      path: childPath,
+    };
+    const config = {
+      repos: {
+        "very-long-child-repository-name": {
+          defaultBranch: "main",
+          path: "./repos/very-long-child-repository-name",
+        },
+      },
+      reposDir: "./repos",
+      version: "1.0.0" as const,
+      worktreeNaming: {
+        maxPathLength: workspaceRoot.length + 90,
+      },
+    };
+    // Verify the parent-only plan differs from the combined parent+child shortened plan!
+    const parentOnlyPlan = await calculateWorktreePathPlan([parentRepo], branchName, config);
+    const fullPlan = await calculateWorktreePathPlan(
+      [parentRepo, childRepo],
+      branchName,
+      config,
+      parentRepo,
+    );
+    const shortenedParentPath = fullPlan.get(parentRepo)!.path;
+    expect(shortenedParentPath).not.toBe(parentOnlyPlan.get(parentRepo)!.path);
+
+    const shortenedCanonical = await canonicalizePlannedPath(shortenedParentPath);
+    const commonDir = dirname(dirname(await t3ReceiptPath(workspaceRoot)));
+    const expectedReceiptPath = t3ReceiptPathForCanonical(shortenedCanonical, commonDir);
+
+    let capturedExpectedPath: string | null = null;
+    await expect(
+      executeCreate(
+        branchName,
+        { t3: "task", noHooks: true },
+        {
+          applyRepositoryFilter: async (_filter, repos) => repos,
+          calculateWorktreePathPlan,
+          createCoordinatedWorktrees: async () => {
+            await mkdir(shortenedParentPath, { recursive: true });
+            return {
+              errorSummary: null,
+              failureCount: 0,
+              hookOutcomes: [],
+              nextSteps: [],
+              repositoryResults: [
+                {
+                  branchName,
+                  duration: 1,
+                  error: null,
+                  hookOutcomes: [],
+                  repository: parentRepo,
+                  status: "success",
+                  targetAction: "created",
+                  warnings: [],
+                  worktreePath: shortenedParentPath,
+                },
+              ],
+              rolledBack: false,
+              skippedCount: 0,
+              successCount: 1,
+              targetActionByRepositoryPath: new Map([[workspaceRoot, "created"]]),
+              totalDuration: 1,
+              totalRepositories: 1,
+            };
+          },
+          discoverRepositories: async () => ({
+            duration: 1,
+            errors: [],
+            repositories: [childRepo],
+            scanDepth: 1,
+            scannedDirectories: 1,
+            workspacePath: join(workspaceRoot, "repos"),
+          }),
+          dispatchT3Handoff: async (input) => {
+            capturedExpectedPath = input.workspacePath;
+            expect(input.expectedSnapshot).toEqual({ generation: 0, receipt: { exists: false } });
+            return {
+              adapter: "native",
+              adapterVersion: "2",
+              dispatch: { status: "succeeded" },
+              environment: { id: "environment-1", serverVersion: "0.1.15" },
+              permission: input.request.permission,
+              project: { created: true, id: "project-1", title: "Feature" },
+              promptDigest: input.request.promptDigest,
+              receiptPath: expectedReceiptPath,
+              retry: { guidance: "already running", safe: false },
+              status: "succeeded",
+              thread: { id: "thread-1", title: "Task" },
+              ui: { exactThread: false, kind: "none", mode: "none", status: "skipped" },
+              workspacePath: input.workspacePath,
+            };
+          },
+          isGitRepository: async () => true,
+          listRegisteredWorktreePaths: async () => [],
+          loadConfigWithFallback: async () => ({
+            config,
+            configPath: join(workspaceRoot, ".arashi", "config.json"),
+            source: "local-file",
+          }),
+          preflightT3Native: async () => f.input.environment,
+          reconcileManagedIgnore: async () => ({
+            appliedRules: [],
+            attempted: false,
+            changed: false,
+            fileChanges: { local: false, preference: false, tracked: false },
+            localExcludePath: join(commonDir, "info", "exclude"),
+            paths: [],
+            plannedRules: [],
+            restored: false,
+            scope: "local",
+            staleRules: [],
+            storedPreference: null,
+            trackedIgnorePath: join(workspaceRoot, ".gitignore"),
+            warnings: [],
+          }),
+          resolveCreateInvocationContext: async () => ({
+            executionPath: workspaceRoot,
+            invocationPath: workspaceRoot,
+            repositoryType: "non-bare",
+            workspaceRoot,
+          }),
+          resolveCurrentBranch: async () => "main",
+          t3: f.dependencies,
+        },
+      ),
+    ).resolves.toBe(0);
+    expect(capturedExpectedPath).toBe(shortenedParentPath);
+  });
 });

@@ -40,7 +40,7 @@ if (isT3Reset) {
   try {
     await program.parseAsync();
   } catch (error) {
-    process.exit(emitT3ResetCliParseError(argv.slice(2), error));
+    process.exitCode = emitT3ResetCliParseError(argv.slice(2), error);
   }
 } else {
   program.parse();

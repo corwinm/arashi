@@ -97,6 +97,11 @@ const waitForExit = (child: ReturnType<typeof spawn>): Promise<void> =>
         child.once("exit", () => resolve());
       });
 
+const mockWinMachineGuidExec = async () => ({
+  stdout: "    MachineGuid    REG_SZ    11111111-2222-4333-8444-555555555555\r\n",
+  stderr: "",
+});
+
 const readFirstJsonLine = (child: ReturnType<typeof spawn>): Promise<Record<string, unknown>> =>
   createJsonLineReader(child).next();
 
@@ -307,7 +312,11 @@ describe("t3-lock", () => {
     const hash = t3CheckoutHashFromReceiptPath(receiptPath);
     await mkdirPrivate(dirname(receiptPath));
     if (process.platform === "win32") {
-      const host = await currentHostProvenance({ platform: "win32", hostname: () => "win-box" });
+      const host = await currentHostProvenance({
+        platform: "win32",
+        hostname: () => "win-box",
+        execCommand: mockWinMachineGuidExec,
+      });
       await writePrivateFile(
         t3VisibleLockPath(receiptPath),
         JSON.stringify({
@@ -326,6 +335,7 @@ describe("t3-lock", () => {
       const info = await inspectLockState(receiptPath, {
         platform: "win32",
         hostname: () => "win-box",
+        execCommand: mockWinMachineGuidExec,
         probeProcessAlive: () => "alive",
         captureProcessStartTime: async () => "win32-filetime:999",
       });
@@ -337,7 +347,10 @@ describe("t3-lock", () => {
     const host = await currentHostProvenance({
       platform: "linux",
       hostname: () => "box",
-      readText: async () => "11111111-2222-4333-8444-555555555555\n",
+      readText: async (p: string) => {
+        if (p === "/etc/machine-id") return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        return "11111111-2222-4333-8444-555555555555\n";
+      },
       readLink: async () => "pid:[4026531836]",
     });
     await writePrivateFile(
@@ -359,6 +372,7 @@ describe("t3-lock", () => {
       platform: "linux",
       hostname: () => "box",
       readText: async (p: string) => {
+        if (p === "/etc/machine-id") return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
         if (p === "/proc/sys/kernel/random/boot_id")
           return "11111111-2222-4333-8444-555555555555\n";
         if (p === `/proc/${process.pid}/stat`) {
@@ -371,6 +385,38 @@ describe("t3-lock", () => {
     });
     expect(info.state).toBe("owner-dead");
     expect(info.pidRecycled).toBe(true);
+
+    // Two distinct Linux hosts sharing hostname + PID namespace but different /etc/machine-id
+    // MUST classify as foreign-host (not owner-dead) even when boot_id differs.
+    const foreignInfo = await inspectLockState(receiptPath, {
+      platform: "linux",
+      hostname: () => "box",
+      readText: async (p: string) => {
+        if (p === "/etc/machine-id") return "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n";
+        if (p === "/proc/sys/kernel/random/boot_id")
+          return "99999999-2222-4333-8444-555555555555\n";
+        throw new Error(`unexpected ${p}`);
+      },
+      readLink: async () => "pid:[4026531836]",
+      probeProcessAlive: () => "dead",
+    });
+    expect(foreignInfo.state).toBe("foreign-host");
+
+    // Same Linux host (same /etc/machine-id + hostname + PID namespace) with a new boot_id
+    // classifies as owner-dead (rebooted local host).
+    const rebootedInfo = await inspectLockState(receiptPath, {
+      platform: "linux",
+      hostname: () => "box",
+      readText: async (p: string) => {
+        if (p === "/etc/machine-id") return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        if (p === "/proc/sys/kernel/random/boot_id")
+          return "99999999-2222-4333-8444-555555555555\n";
+        throw new Error(`unexpected ${p}`);
+      },
+      readLink: async () => "pid:[4026531836]",
+      probeProcessAlive: () => "alive",
+    });
+    expect(rebootedInfo.state).toBe("owner-dead");
   });
 
   test("real OS 3-process exclusion, SIGKILL kernel release, and O_CLOEXEC non-inheritance", async () => {

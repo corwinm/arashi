@@ -379,13 +379,30 @@ Examples:
     )
     .action(async (options: T3ResetCommandOptions, command: Command) => {
       const exitCode = await executeT3Reset(options, command.args);
-      process.exit(exitCode);
+      // Set exitCode rather than calling process.exit() immediately so large piped JSON flushes.
+      process.exitCode = exitCode;
     });
 };
 
+const T3_RESET_VALUE_OPTIONS = new Set([
+  "--path",
+  "--intent",
+  "--acknowledge",
+  "--expected-digest",
+  "--expected-lock-id",
+  "--t3-cli",
+  "--t3-base-dir",
+]);
+
 export const argvRequestsJson = (argv: readonly string[]): boolean => {
-  for (const arg of argv) {
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!;
     if (arg === "--") break;
+    if (T3_RESET_VALUE_OPTIONS.has(arg)) {
+      // Commander consumes the following token as this option's value (even `--` or `-j`).
+      index++;
+      continue;
+    }
     if (arg === "--json" || arg === "-j" || /^-[A-Za-z]*j[A-Za-z]*$/u.test(arg)) {
       return true;
     }
