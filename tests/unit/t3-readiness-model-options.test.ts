@@ -512,7 +512,7 @@ test.each(cases)("A19 default Bun owned model/options: %s", async (_name, scenar
         "/.well-known/t3/environment",
         "/api/auth/session",
         "/api/auth/websocket-ticket",
-        ...(scenario.global ? [] : ["/api/orchestration/shell"]),
+        ...(scenario.global ? [] : ["/api/projects"]),
       ]);
       expect(effects.filter((e) => e.kind === "ws").map((e) => e.tag)).toEqual([
         "server.getConfig",

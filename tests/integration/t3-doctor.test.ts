@@ -81,11 +81,7 @@ async function fixture(global = false, scenario = "healthy") {
   ]) {
     f.allowProcess(argv, cwd, childEnv);
   }
-  for (const path of [
-    "/.well-known/t3/environment",
-    "/api/auth/session",
-    "/api/orchestration/shell",
-  ]) {
+  for (const path of ["/.well-known/t3/environment", "/api/auth/session", "/api/projects"]) {
     f.allowHttp("GET", path);
   }
   f.allowHttp("POST", "/api/auth/websocket-ticket");
@@ -139,18 +135,21 @@ async function fixture(global = false, scenario = "healthy") {
       sessionMethod: "bearer-access-token",
       scopes: ["orchestration:read"],
     },
-    shell: {
-      schemaVersion: 1,
-      archivedThreads: [],
-      snapshotSequence: 0,
+    projects: {
       updatedAt: new Date().toISOString(),
       projects:
         scenario === "missing-project"
           ? []
-          : [{ id: "project-a", workspaceRoot: f.repo, defaultModelSelection: null }],
-      threads: [],
+          : [
+              {
+                id: "project-a",
+                workspaceRoot: f.repo,
+                deletedAt: null,
+                defaultModelSelection: null,
+              },
+            ],
     },
-    ...(scenario === "read-failed" ? { shellStatus: 500 } : {}),
+    ...(scenario === "read-failed" ? { projectsStatus: 500 } : {}),
   });
   if (scenario.startsWith("cleanup-")) {
     const source = await readFile(f.cli, "utf8");

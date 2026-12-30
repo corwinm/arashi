@@ -18,28 +18,26 @@ afterEach(async () => {
 });
 
 describe("D1 effect-ledger fixture foundation (not readiness acceptance)", () => {
-  test("registers approved public descriptor and authenticated shell routes without admitting task snapshots", async () => {
+  test("registers approved public descriptor and authenticated projects routes without admitting task snapshots", async () => {
     const f = await fixture();
     f.allowHttp("GET", "/.well-known/t3/environment");
-    f.allowHttp("GET", "/api/orchestration/shell");
+    f.allowHttp("GET", "/api/projects");
     expect(
       await t3Http(f.origin, undefined, f.dependencies)("/.well-known/t3/environment"),
     ).toMatchObject({ environmentId: "environment-1", orchestrationProtocolVersion: 2 });
     const token = await f.issueOwnedSession();
-    expect(await t3Http(f.origin, token, f.dependencies)("/api/orchestration/shell")).toEqual({
+    expect(await t3Http(f.origin, token, f.dependencies)("/api/projects")).toEqual({
       projects: [],
-      schemaVersion: 1,
-      archivedThreads: [],
-      snapshotSequence: 0,
-      threads: [],
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
     expect(() => f.allowHttp("GET", "/api/orchestration/snapshot")).toThrow("unknown route");
+    expect(() => f.allowHttp("GET", "/api/orchestration/shell")).toThrow("unknown route");
     expect((await fetch(`${f.origin}/api/orchestration/snapshot`)).status).toBe(403);
+    expect((await fetch(`${f.origin}/api/orchestration/shell`)).status).toBe(403);
     await f.revokeOwnedSession();
     expect((await f.effects()).filter((e) => e.kind === "http").map((e) => e.path)).toEqual([
       "/.well-known/t3/environment",
-      "/api/orchestration/shell",
+      "/api/projects",
     ]);
   });
   test("denies unlisted HTTP paths and methods, even through the real server", async () => {

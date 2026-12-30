@@ -213,7 +213,7 @@ test.each(cases)("A20 default Bun owned provider state: %s", async (_name, scena
     f.allowHttp("GET", "/.well-known/t3/environment");
     f.allowHttp("GET", "/api/auth/session");
     f.allowHttp("POST", "/api/auth/websocket-ticket");
-    if (context.checkout) f.allowHttp("GET", "/api/orchestration/shell");
+    if (context.checkout) f.allowHttp("GET", "/api/projects");
     f.allowWs("server.getConfig");
     f.allowWs("Pong");
     const descriptor = {
@@ -226,6 +226,7 @@ test.each(cases)("A20 default Bun owned provider state: %s", async (_name, scena
     const project = {
       id: "CANARY-project-id",
       workspaceRoot: f.repo,
+      deletedAt: null,
       defaultModelSelection: null,
       ...scenario.project,
       extension: "CANARY-project-extension",
@@ -244,10 +245,7 @@ test.each(cases)("A20 default Bun owned provider state: %s", async (_name, scena
         ...catalog(scenario.providers, scenario.server),
         extension: "CANARY-catalog",
       },
-      shell: {
-        schemaVersion: 1,
-        archivedThreads: [],
-        snapshotSequence: 0,
+      projects: {
         updatedAt: date,
         projects: [
           ...(scenario.project === null ? [] : [project]),
@@ -258,7 +256,6 @@ test.each(cases)("A20 default Bun owned provider state: %s", async (_name, scena
             defaultModelSelection: saved("missing"),
           },
         ],
-        threads: [],
       },
     });
     if (scenario.cleanup) {
@@ -313,7 +310,7 @@ test.each(cases)("A20 default Bun owned provider state: %s", async (_name, scena
       "/.well-known/t3/environment",
       "/api/auth/session",
       "/api/auth/websocket-ticket",
-      ...(scenario.global ? [] : ["/api/orchestration/shell"]),
+      ...(scenario.global ? [] : ["/api/projects"]),
     ]);
     expect(effects.filter((e) => e.kind === "ws").map((e) => e.tag)).toEqual([
       "server.getConfig",
