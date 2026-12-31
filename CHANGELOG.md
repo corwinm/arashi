@@ -1,3 +1,9 @@
+## [1.47.1](https://github.com/corwinm/arashi/compare/v1.47.0...v1.47.1) (2026-12-31)
+
+### Bug Fixes
+
+- **t3:** read checkout projects via /api/projects in authenticated doctor ([#242](https://github.com/corwinm/arashi/issues/242)) ([92652b3](https://github.com/corwinm/arashi/commit/92652b3f66abe427250277566e33ceac7e9b896e))
+
 ## [1.47.0](https://github.com/corwinm/arashi/compare/v1.46.0...v1.47.0) (2026-12-29)
 
 ### Features
