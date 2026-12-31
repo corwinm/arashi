@@ -227,7 +227,7 @@ function readFailure(code: string): never {
 const object = (value: unknown): value is JsonObject =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-// Read the canonical shell wire defaults structurally only. Catalog routing,
+// Read the canonical project wire defaults structurally only. Catalog routing,
 // precedence, option support and provider readiness belong to later gates.
 function projectDefaults(project: JsonObject): ProjectDefaults {
   const selected = project.defaultModelSelection;
@@ -272,24 +272,27 @@ function projectDefaults(project: JsonObject): ProjectDefaults {
 }
 
 async function matchProject(
-  shell: JsonObject,
+  snapshot: JsonObject,
   checkout: string,
 ): Promise<ProjectDefaults | undefined> {
   const physical = await realpath(checkout);
   const matches: JsonObject[] = [];
   const ids = new Set<string>();
-  for (const raw of shell.projects as unknown[]) {
+  for (const raw of snapshot.projects as unknown[]) {
     const project = record(raw);
     const id = identifier(project.id);
-    if (!id || ids.has(id) || !text(project.workspaceRoot) || !isAbsolute(project.workspaceRoot))
+    if (
+      !id ||
+      ids.has(id) ||
+      !text(project.workspaceRoot) ||
+      !isAbsolute(project.workspaceRoot) ||
+      !(project.deletedAt === null || timestamp(project.deletedAt))
+    )
       readFailure("T3_RESPONSE_INVALID");
     ids.add(id);
-    // Shell projects omit deletedAt; full snapshots carry null for active projects.
-    // Neither an advertised deletion nor a falsey deletion string is active evidence.
-    if (
-      (project.deletedAt === undefined || project.deletedAt === null) &&
-      (await projectUsesWorkspace(project.workspaceRoot, physical))
-    )
+    // /api/projects carries deletedAt: null for active projects and an ISO
+    // timestamp for deleted ones, matching readT3HandoffState in t3-native.ts.
+    if (project.deletedAt === null && (await projectUsesWorkspace(project.workspaceRoot, physical)))
       matches.push(project);
   }
   if (matches.length > 1) readFailure("T3_RESPONSE_INVALID");
@@ -399,25 +402,14 @@ export async function collectT3AuthenticatedReadFoundation(
         await runT3Read(control, () =>
           verifyT3Root(config.scratchWorkspaceRoot, identity.context.checkout!),
         );
-        const shell = await request("/api/orchestration/shell");
-        if (
-          !Number.isSafeInteger(shell.snapshotSequence) ||
-          (shell.snapshotSequence as number) < 0 ||
-          !Number.isSafeInteger(shell.schemaVersion) ||
-          (shell.schemaVersion as number) < 1 ||
-          !Array.isArray(shell.archivedThreads) ||
-          !Array.isArray(shell.projects) ||
-          !Array.isArray(shell.threads)
-        )
+        const snapshot = await request("/api/projects");
+        if (!Array.isArray(snapshot.projects) || !timestamp(snapshot.updatedAt))
           readFailure("T3_RESPONSE_INVALID");
-        for (const thread of shell.threads) {
-          const value = record(thread);
-          if (!identifier(value.id) || !identifier(value.projectId))
-            readFailure("T3_RESPONSE_INVALID");
-        }
         // Pure identity reads share the existing operation/check deadline.
         // No status, filters, hooks, creation, receipt or repair effects.
-        project = await runT3Read(control, () => matchProject(shell, identity.context.checkout!));
+        project = await runT3Read(control, () =>
+          matchProject(snapshot, identity.context.checkout!),
+        );
       }
       const value: T3AuthenticatedReadFoundation = {
         authentication: "verified",

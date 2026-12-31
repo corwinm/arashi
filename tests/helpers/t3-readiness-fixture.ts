@@ -70,7 +70,6 @@ const server = Bun.serve({hostname:'127.0.0.1',port:0,
       if (server.upgrade(request)) return;
       return denied('socket');
     }
-    if (url.pathname === '/api/orchestration/shell' && request.headers.get('x-t3-orchestration-protocol') !== '2') return denied('protocol');
     if (url.search || !policy.http.includes(request.method + ' ' + url.pathname)) return denied('http');
     const body = await request.text();
     if (request.method === 'POST' && body !== '{}') return denied('body');
@@ -82,12 +81,12 @@ const server = Bun.serve({hostname:'127.0.0.1',port:0,
     const foundation = (() => {try {return load('read-foundation.json');} catch {return null;}})();
     if (foundation && url.pathname === '/.well-known/t3/environment') return Response.json(foundation.descriptor);
     if (foundation && url.pathname === '/api/auth/session') return Response.json(foundation.session);
-    if (foundation && url.pathname === '/api/orchestration/shell') return Response.json(foundation.shell, {status:foundation.shellStatus ?? 200});
+    if (foundation && url.pathname === '/api/projects') return Response.json(foundation.projects, {status:foundation.projectsStatus ?? 200});
     if (url.pathname === '/.well-known/t3/environment') return Response.json({environmentId:'environment-1',serverVersion:'0.1.15',orchestrationProtocolVersion:2,platform:{os:process.platform}});
     if (foundation && url.pathname === '/api/auth/websocket-ticket' && Object.hasOwn(foundation,'ticket')) return Response.json({ticket:foundation.ticket});
     if (url.pathname === '/api/auth/websocket-ticket') return Response.json({ticket:sessions().find(s => request.headers.get('authorization') === 'Bearer ' + s.token).ticket});
     if (url.pathname === '/api/auth/session') return Response.json({authenticated:true,scopes:['orchestration:read','orchestration:operate']});
-    if (url.pathname === '/api/orchestration/shell') return Response.json({schemaVersion:1,archivedThreads:[],snapshotSequence:0,projects:[],threads:[],updatedAt:'2026-01-01T00:00:00.000Z'});
+    if (url.pathname === '/api/projects') return Response.json({projects:[],updatedAt:'2026-01-01T00:00:00.000Z'});
     return denied('route');
   },
   websocket:{
@@ -440,10 +439,10 @@ export async function createReadinessFixture() {
       async configureReadFoundation(value: {
         descriptor: object;
         session: object;
-        shell: object;
+        projects: object;
         catalog: object;
         ws?: string;
-        shellStatus?: number;
+        projectsStatus?: number;
         ticket?: unknown;
       }) {
         await writeFile(join(control, "read-foundation.json"), JSON.stringify(value), {
@@ -463,7 +462,7 @@ export async function createReadinessFixture() {
           "GET /.well-known/t3/environment",
           "POST /api/auth/websocket-ticket",
           "GET /api/auth/session",
-          "GET /api/orchestration/shell",
+          "GET /api/projects",
           "GET /redirect",
         ];
         if (!known.includes(`${method} ${path}`)) {

@@ -33,6 +33,7 @@ const project = (root: string, extra: object = {}) => ({
   scripts: [],
   createdAt: date,
   updatedAt: date,
+  deletedAt: null,
   ...extra,
 });
 
@@ -75,7 +76,7 @@ async function exercise(
     f.allowHttp("GET", "/.well-known/t3/environment");
     f.allowHttp("GET", "/api/auth/session");
     f.allowHttp("POST", "/api/auth/websocket-ticket");
-    if (context.checkout) f.allowHttp("GET", "/api/orchestration/shell");
+    if (context.checkout) f.allowHttp("GET", "/api/projects");
     f.allowWs("server.getConfig");
     f.allowWs("Pong");
     const descriptor = {
@@ -158,15 +159,11 @@ async function exercise(
         environment: descriptor,
         auth,
       },
-      shell: {
-        schemaVersion: 1,
-        archivedThreads: [],
-        snapshotSequence: 0,
+      projects: {
         projects,
-        threads: [
-          { id: "thread", projectId: "CANARY-project", messages: [{ body: "CANARY-thread-body" }] },
-        ],
-        updatedAt: date,
+        ...(kind === "missing-updated-at"
+          ? {}
+          : { updatedAt: kind === "invalid-updated-at" ? "not-a-timestamp" : date }),
       },
     });
     await f.installMarkers();
@@ -196,7 +193,7 @@ async function exercise(
       "/.well-known/t3/environment",
       "/api/auth/session",
       "/api/auth/websocket-ticket",
-      ...(kind === "global" ? [] : ["/api/orchestration/shell"]),
+      ...(kind === "global" ? [] : ["/api/projects"]),
     ]);
     expect(effects.filter((e) => e.kind === "ws").map((e) => e.tag)).toEqual([
       "server.getConfig",
@@ -271,19 +268,130 @@ test.each(["absent", "wrong-root"])(
   "A17 %s defers without project creation or checkout readiness",
   (kind) => exercise(kind, {}, "deferred"),
 );
-test.each([date, ""])(
-  "A17 deleted-only selected root (%s) never verifies project defaults",
-  (deletedAt) => exercise("deleted-only", { deletedAt }, "deferred"),
-);
-test.each([date, ""])(
-  "A17 deleted project (%s) does not make an active replacement ambiguous",
-  (deletedAt) => exercise("deleted-replacement", { deletedAt }),
-);
-test.each([{}, { deletedAt: null }])("A17 active shell defaults remain selected: %s", (change) =>
-  exercise("active-defaults", change),
-);
-test("A17 global project remains not applicable without shell read", () =>
+test("A17 deleted-only selected root never verifies project defaults", () =>
+  exercise("deleted-only", { deletedAt: date }, "deferred"));
+test("A17 deleted project does not make an active replacement ambiguous", () =>
+  exercise("deleted-replacement", { deletedAt: date }));
+test("A17 active project defaults remain selected", () =>
+  exercise("active-defaults", { deletedAt: null }));
+test("A17 global project remains not applicable without projects read", () =>
   exercise("global", {}, "not_applicable"));
+test("A17 /api/projects without required updatedAt blocks with T3_RESPONSE_INVALID", () =>
+  exercise("missing-updated-at", {}, "", "T3_RESPONSE_INVALID"));
+test("A17 /api/projects with invalid updatedAt blocks with T3_RESPONSE_INVALID", () =>
+  exercise("invalid-updated-at", {}, "", "T3_RESPONSE_INVALID"));
+test("A17 checkout readiness uses /api/projects and ignores %-encoded delegated-task threads", async () => {
+  const f = await createReadinessFixture();
+  const saved = process.env;
+  process.env = { ...f.env, T3CODE_HOME: f.baseDir, ARASHI_DIRECTIVE_FILE: "CANARY-directive" };
+  try {
+    const context = await resolveT3ReadinessContext({
+      cwd: f.root,
+      path: f.repo,
+      explicitSettings: { cli: f.cli, baseDir: f.baseDir },
+    });
+    const childEnv = nativeChildEnvironment({ T3CODE_HOME: f.baseDir });
+    for (const argv of [
+      f.versionArgv,
+      f.issueArgv.map((a) => (a === "Arashi handoff" ? "Arashi readiness" : a)),
+      [f.cli, "auth", "session", "revoke", "fixture-session-1", "--base-dir", f.baseDir],
+      [f.cli, "auth", "session", "list", "--base-dir", f.baseDir, "--json"],
+    ])
+      f.allowProcess(argv, f.repo, childEnv);
+    f.allowHttp("GET", "/.well-known/t3/environment");
+    f.allowHttp("GET", "/api/auth/session");
+    f.allowHttp("POST", "/api/auth/websocket-ticket");
+    f.allowHttp("GET", "/api/projects");
+    f.allowWs("server.getConfig");
+    f.allowWs("Pong");
+    const descriptor = {
+      environmentId: "environment-1",
+      serverVersion: "0.1.18",
+      orchestrationProtocolVersion: 2,
+      platform: { os: process.platform, arch: process.arch },
+      capabilities: { repositoryIdentity: true, connectionProbe: true },
+    };
+    const cliSource = await readFile(f.cli, "utf8");
+    await writeFile(f.cli, cliSource.replace("t3 v0.1.15", "t3 v0.1.18"));
+    const activeDefaults = {
+      instanceId: "codex",
+      model: "catalog-default",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    };
+    await f.configureReadFoundation({
+      descriptor,
+      session: {
+        authenticated: true,
+        auth,
+        sessionMethod: "bearer-access-token",
+        scopes: ["orchestration:read"],
+      },
+      catalog: {
+        ...nativeConfig(),
+        providers: nativeConfig().providers.map((provider) => ({
+          ...provider,
+          checkedAt: date,
+          version: null,
+        })),
+        environment: descriptor,
+        auth,
+      },
+      projects: {
+        projects: [
+          project(f.repo, {
+            id: "project-delegated-regression",
+            deletedAt: null,
+            defaultModelSelection: activeDefaults,
+          }),
+        ],
+        updatedAt: date,
+      },
+    });
+    const delegatedThreadId =
+      "thread:delegated-task:command%3Amcp%3A0123456789abcdef0123456789abcdef%3A0123456789abcdef0123456789abcdef%3A0123456789abcdef012345";
+    const requestedPaths: string[] = [];
+    const preview = await collectT3ReadinessPreview({ cwd: f.root, context });
+    expect(preview.readiness).toBe("preview_passed");
+    const result = await collectT3AuthenticatedReadFoundation(
+      preview,
+      { authenticated: true },
+      {
+        fetch: (async (input, init) => {
+          const url = new URL(String(input));
+          requestedPaths.push(url.pathname);
+          if (url.pathname === "/api/orchestration/shell") {
+            return Response.json({
+              schemaVersion: 1,
+              archivedThreads: [],
+              snapshotSequence: 0,
+              projects: [],
+              threads: [{ id: delegatedThreadId, projectId: "project-delegated-regression" }],
+              updatedAt: date,
+            });
+          }
+          return fetch(input, init);
+        }) as typeof fetch,
+      },
+    );
+    await f.waitForSocketsClosed();
+    expect(result.cleanup).toEqual({ status: "verified", revoke: "succeeded" });
+    expect(result.use).toMatchObject({
+      status: "succeeded",
+      value: { project: "verified", effectiveSelection: "deferred" },
+    });
+    if (result.use.status !== "succeeded") throw new Error("expected project read success");
+    const selected = resolveT3ReadinessEffectiveSelection(result.use.value);
+    expect(selected.project).toBe("verified");
+    expect(selected.provisional).toBe(false);
+    expect(selected.selection).toEqual(activeDefaults);
+    expect(requestedPaths).toContain("/api/projects");
+    expect(requestedPaths).not.toContain("/api/orchestration/shell");
+    expect((await f.effects()).filter((e) => e.kind === "denied")).toEqual([]);
+  } finally {
+    process.env = saved;
+    await f.dispose();
+  }
+});
 test("A17 two aliases block instead of choosing first", () =>
   exercise("ambiguous", {}, "", "T3_RESPONSE_INVALID"));
 test("A17 duplicate project ID blocks", () =>
@@ -291,6 +399,10 @@ test("A17 duplicate project ID blocks", () =>
 test.each([
   ["relative root", { workspaceRoot: "relative" }],
   ["array ID", { id: ["CANARY-project"] }],
+  ["missing deletedAt", { deletedAt: undefined }],
+  ["empty deletedAt", { deletedAt: "" }],
+  ["invalid deletedAt", { deletedAt: "not-a-timestamp" }],
+  ["numeric deletedAt", { deletedAt: 123 }],
   ["identity array", { repositoryIdentity: [] }],
   ["identity missing locator", { repositoryIdentity: { canonicalKey: "key" } }],
   [

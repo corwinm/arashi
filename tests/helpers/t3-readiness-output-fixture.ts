@@ -72,11 +72,7 @@ export async function withOutcome(
       [f.cli, "auth", "session", "list", "--base-dir", f.baseDir, "--json"],
     ])
       f.allowProcess(argv, cwd, nativeChildEnvironment({ T3CODE_HOME: f.baseDir }));
-    for (const path of [
-      "/.well-known/t3/environment",
-      "/api/auth/session",
-      "/api/orchestration/shell",
-    ])
+    for (const path of ["/.well-known/t3/environment", "/api/auth/session", "/api/projects"])
       f.allowHttp("GET", path);
     f.allowHttp("POST", "/api/auth/websocket-ticket");
     f.allowWs("server.getConfig");
@@ -182,10 +178,7 @@ export async function withOutcome(
         settings: {},
         extension: canaries[3],
       },
-      shell: {
-        schemaVersion: 1,
-        archivedThreads: [],
-        snapshotSequence: 0,
+      projects: {
         updatedAt: date,
         projects:
           scenario === "missing-project"
@@ -194,22 +187,14 @@ export async function withOutcome(
                 {
                   id: "project-a",
                   workspaceRoot: f.repo,
+                  deletedAt: null,
                   defaultModelSelection: null,
                   extension: canaries[4],
                 },
               ],
-        threads: [
-          {
-            id: "thread-a",
-            projectId: "project-a",
-            title: canaries[4],
-            messages: [{ prompt: canaries[4], digest: canaries[4] }],
-            receipt: canaries[4],
-          },
-        ],
         extension: canaries[4],
       },
-      ...(scenario.startsWith("read-") ? { shellStatus: 500 } : {}),
+      ...(scenario.startsWith("read-") ? { projectsStatus: 500 } : {}),
     });
     if (
       [

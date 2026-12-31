@@ -486,12 +486,8 @@ const readShape = () => {
       expiresAt: "2026-10-04T12:00:00.000Z",
     },
     catalog: { environment: descriptor, auth: authDescriptor(), providers: [], settings: {} },
-    shell: {
-      schemaVersion: 1,
-      archivedThreads: [],
-      snapshotSequence: 0,
+    projects: {
       projects: [],
-      threads: [],
       updatedAt: "2026-01-01T00:00:00.000Z",
     },
   };
@@ -536,7 +532,7 @@ async function readCase(
     f.allowHttp("GET", "/.well-known/t3/environment");
     f.allowHttp("GET", "/api/auth/session");
     f.allowHttp("POST", "/api/auth/websocket-ticket");
-    if (checkout) f.allowHttp("GET", "/api/orchestration/shell");
+    if (checkout) f.allowHttp("GET", "/api/projects");
     f.allowWs("server.getConfig");
     f.allowWs("Pong");
     const shape = readShape();
@@ -613,7 +609,7 @@ describe("Task4.4 authenticated read foundation", () => {
         ["GET", "/.well-known/t3/environment", "absent"],
         ["GET", "/api/auth/session", "absent"],
         ["POST", "/api/auth/websocket-ticket", "empty-object"],
-        ...(checkout ? [["GET", "/api/orchestration/shell", "absent"]] : []),
+        ...(checkout ? [["GET", "/api/projects", "absent"]] : []),
       ]);
       expect(
         e
@@ -761,7 +757,7 @@ describe("Task4.4 authenticated read foundation", () => {
         expect(r.cleanup.status).toBe(kind === "revoke failure" ? "failed" : "unknown");
       }),
   );
-  test.each(["ticket", "config malformed", "shell project identity", "shell thread identity"])(
+  test.each(["ticket", "config malformed", "projects project identity", "projects updatedAt"])(
     "A14 additional bounded read %s",
     async (kind) =>
       readCase(true, async (f, p, shape) => {
@@ -771,44 +767,54 @@ describe("Task4.4 authenticated read foundation", () => {
             ? { ticket: [] }
             : kind === "config malformed"
               ? { catalog: [] }
-              : kind === "shell project identity"
-                ? { shell: { ...shape.shell, projects: [{ id: [], workspaceRoot: "private" }] } }
-                : { shell: { ...shape.shell, threads: [{ id: "thread-1", projectId: [] }] } }),
+              : kind === "projects project identity"
+                ? {
+                    projects: {
+                      ...shape.projects,
+                      projects: [{ id: [], workspaceRoot: "private" }],
+                    },
+                  }
+                : { projects: { ...shape.projects, updatedAt: "not-a-timestamp" } }),
         });
         const r = await readFoundation(p, true, f);
         expect(r.use.status).toBe("failed");
         expect(r.cleanup.status).toBe("verified");
       }),
   );
-  test.each(["config identity", "shell failure", "shell schema", "close", "oversize", "wrong-id"])(
-    "A14 bounded read %s enters exact cleanup",
-    async (kind) =>
-      readCase(true, async (f, p, shape) => {
-        await f.configureReadFoundation({
-          ...shape,
-          ...(kind === "config identity"
-            ? {
-                catalog: {
-                  ...shape.catalog,
-                  environment: { ...shape.descriptor, environmentId: "other-environment" },
-                },
-              }
-            : kind === "shell failure"
-              ? { shellStatus: 500 }
-              : kind === "shell schema"
-                ? { shell: { ...shape.shell, projects: {} } }
-                : { ws: kind }),
-        });
-        const r = await readFoundation(p, true, f);
-        expect(r.use.status).toBe("failed");
-        expect(r.cleanup.status).toBe("verified");
-        expect(
-          (await f.effects())
-            .filter((e) => e.kind === "process")
-            .map((e) => e.argv![3])
-            .slice(-3),
-        ).toEqual(["issue", "revoke", "list"]);
-        expect(JSON.stringify(r)).not.toMatch(/other-environment|127\.0\.0\.1/);
-      }),
+  test.each([
+    "config identity",
+    "projects failure",
+    "projects schema",
+    "close",
+    "oversize",
+    "wrong-id",
+  ])("A14 bounded read %s enters exact cleanup", async (kind) =>
+    readCase(true, async (f, p, shape) => {
+      await f.configureReadFoundation({
+        ...shape,
+        ...(kind === "config identity"
+          ? {
+              catalog: {
+                ...shape.catalog,
+                environment: { ...shape.descriptor, environmentId: "other-environment" },
+              },
+            }
+          : kind === "projects failure"
+            ? { projectsStatus: 500 }
+            : kind === "projects schema"
+              ? { projects: { ...shape.projects, projects: {} } }
+              : { ws: kind }),
+      });
+      const r = await readFoundation(p, true, f);
+      expect(r.use.status).toBe("failed");
+      expect(r.cleanup.status).toBe("verified");
+      expect(
+        (await f.effects())
+          .filter((e) => e.kind === "process")
+          .map((e) => e.argv![3])
+          .slice(-3),
+      ).toEqual(["issue", "revoke", "list"]);
+      expect(JSON.stringify(r)).not.toMatch(/other-environment|127\.0\.0\.1/);
+    }),
   );
 });

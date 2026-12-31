@@ -29,11 +29,11 @@ const server = createServer((request, response) => {
   }
   if (path === "/api/auth/websocket-ticket" && mode === "ticket-invalid")
     return void response.end('{"ticket":[]}');
-  if (path === "/api/orchestration/shell" && mode === "shell-error")
+  if (path === "/api/projects" && mode === "projects-error")
     return void response.writeHead(500).end("PRIVATE_BODY");
   if (path === "/api/auth/websocket-ticket") return void response.end('{"ticket":"ticket"}');
-  if (path === "/api/orchestration/shell")
-    return void response.end(JSON.stringify(load("shape.json").shell));
+  if (path === "/api/projects")
+    return void response.end(JSON.stringify(load("shape.json").projects));
   response.writeHead(403).end();
 });
 server.on("upgrade", (request, socket) => {
@@ -78,7 +78,7 @@ server.on("upgrade", (request, socket) => {
     socket.write(Buffer.concat([header, bytes]));
   };
   socket.on("data", (raw: Buffer) => {
-    if ((raw[0]! & 15) === 8 && ["success", "shell-error", "ticket-invalid"].includes(mode)) {
+    if ((raw[0]! & 15) === 8 && ["success", "projects-error", "ticket-invalid"].includes(mode)) {
       socket.write(Buffer.from([0x88, 0]));
       socket.end();
       return;

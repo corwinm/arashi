@@ -519,9 +519,12 @@ async function readFixture() {
           ? "session"
           : path.endsWith("ticket")
             ? "ticket"
-            : "shell";
+            : path === "/api/projects"
+              ? "projects"
+              : "unexpected";
       await step(name);
-      if (error === "shell" && name === "shell")
+      if (name === "unexpected") return new Response("unexpected route", { status: 403 });
+      if (error === "projects" && name === "projects")
         return new Response("PRIVATE_BODY", { status: 500 });
       return Response.json(
         name === "public"
@@ -536,11 +539,7 @@ async function readFixture() {
             : name === "ticket"
               ? { ticket: error === "ticket" ? [] : "ticket" }
               : {
-                  schemaVersion: 1,
-                  archivedThreads: [],
-                  snapshotSequence: 0,
                   projects: [],
-                  threads: [],
                   updatedAt: "2026-10-04T12:00:00Z",
                 },
       );
@@ -662,7 +661,7 @@ describe("Task4.5 whole pinned check", () => {
       "revoke",
       "list",
     ]);
-    expect(f.calls).not.toContain("shell");
+    expect(f.calls).not.toContain("projects");
     expect(f.sockets.every((s) => s.closed && s.listeners === 0)).toBe(true);
     // This intentionally noncooperative injected peer owns its delayed delivery
     // timer. Production's socket subscription is already closed, no late read.
@@ -670,7 +669,7 @@ describe("Task4.5 whole pinned check", () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(process.listenerCount("SIGINT")).toBe(before);
   });
-  test.each(["version", "runtime", "public", "issue", "session", "ticket", "config", "shell"])(
+  test.each(["version", "runtime", "public", "issue", "session", "ticket", "config", "projects"])(
     "A16 cancellation at %s propagates without retry",
     async (name) => {
       const f = await readFixture();
@@ -703,7 +702,7 @@ describe("Task4.5 whole pinned check", () => {
     ["malformed", "T3_CATALOG_UNAVAILABLE"],
     ["wrong-id", "T3_CATALOG_UNAVAILABLE"],
     ["ticket", "T3_RESPONSE_INVALID"],
-    ["shell", "T3_HTTP_FAILED"],
+    ["projects", "T3_HTTP_FAILED"],
   ])("A14 %s original read failure survives once-only exact cleanup", async (fault, code) => {
     const f = await readFixture();
     f.error(fault!);

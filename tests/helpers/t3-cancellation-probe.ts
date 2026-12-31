@@ -105,12 +105,8 @@ if (process.argv[2] === "child") {
         scopes: ["orchestration:read"],
         sessionMethod: "bearer-access-token",
       },
-      shell: {
-        schemaVersion: 1,
-        archivedThreads: [],
-        snapshotSequence: 0,
+      projects: {
         projects: [],
-        threads: [],
         updatedAt: "2026-10-04T12:00:00Z",
       },
     }),
@@ -213,7 +209,7 @@ if (process.argv[2] === "child") {
       "WS-oversize",
       "WS-ping",
       "ticket-invalid",
-      "shell-error",
+      "projects-error",
     ]) {
       await select(scenario);
       await writeFile(join(root, "ledger.jsonl"), "");
@@ -251,7 +247,7 @@ if (process.argv[2] === "child") {
           observed.result.failure.code,
           scenario === "ticket-invalid"
             ? "T3_RESPONSE_INVALID"
-            : scenario === "shell-error"
+            : scenario === "projects-error"
               ? "T3_HTTP_FAILED"
               : "T3_CATALOG_UNAVAILABLE",
         );
